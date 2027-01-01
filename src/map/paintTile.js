@@ -42,7 +42,7 @@ const TOWN_COLORS = {
   military: '#d6d3c0a0',
 }
 
-// 每條線的範圍，4 個數字一組：左、上、右、下
+// 每條線的範圍，4 個數字一組：左、上、右、下；最後多一組，是全部的線合起來的範圍
 // 放大之後，同一張圖磚的資料會切成 64 小張來畫，每畫一張都要知道哪些線在外面；
 // 如果每次都把所有的線掃一遍會很慢，所以算過就記下來
 // WeakMap：圖磚的資料刪掉時，記在這裡的也會跟著刪掉
@@ -51,7 +51,9 @@ const savedBoxes = new WeakMap()
 function getBoxes(item) {
   let boxes = savedBoxes.get(item)
   if (!boxes) {
-    boxes = new Float32Array(item.lines.length * 4)
+    const count = item.lines.length
+    boxes = new Float32Array((count + 1) * 4)
+    boxes.set([Infinity, Infinity, -Infinity, -Infinity], count * 4)
     item.lines.forEach((line, n) => {
       let left = Infinity
       let right = -Infinity
@@ -64,6 +66,10 @@ function getBoxes(item) {
         bottom = Math.max(bottom, line[i + 1])
       }
       boxes.set([left, top, right, bottom], n * 4)
+      boxes[count * 4] = Math.min(boxes[count * 4], left)
+      boxes[count * 4 + 1] = Math.min(boxes[count * 4 + 1], top)
+      boxes[count * 4 + 2] = Math.max(boxes[count * 4 + 2], right)
+      boxes[count * 4 + 3] = Math.max(boxes[count * 4 + 3], bottom)
     })
     savedBoxes.set(item, boxes)
   }
@@ -103,6 +109,12 @@ export function paintTile(canvas, data, layers, level, part, images) {
     )
   }
 
+  // 整個東西（它全部的線）是不是都在圖片外面
+  // 放大之後，一張資料裡大部分的東西都不在這張圖片裡，先用這個跳過比較快
+  function isAway(item, extra) {
+    return isOutside(getBoxes(item), item.lines.length, extra)
+  }
+
   // 把很多條線加進同一個路徑，之後一次畫完比較快
   function addLines(path, item, extra) {
     const boxes = getBoxes(item)
@@ -124,8 +136,12 @@ export function paintTile(canvas, data, layers, level, part, images) {
 
   // 塗滿一種顏色；'evenodd' 可以讓中間的洞留空
   function fill(items, color) {
+    const inside = items.filter((item) => !isAway(item, 0))
+    if (inside.length === 0) {
+      return
+    }
     const path = new Path2D()
-    items.forEach((item) => addLines(path, item, 0))
+    inside.forEach((item) => addLines(path, item, 0))
     pen.fillStyle = color
     pen.fill(path, 'evenodd')
   }
@@ -393,6 +409,9 @@ export function paintTile(canvas, data, layers, level, part, images) {
     //    每條線是 { points: [x, y, x, y, ...], half: 路寬的一半, box: 範圍 }
     const lines = []
     ;(data.transportation ?? []).forEach((item) => {
+      if (isAway(item, 40)) {
+        return
+      }
       const isPlain =
         getRoad(item)?.lanes &&
         !item.ramp &&

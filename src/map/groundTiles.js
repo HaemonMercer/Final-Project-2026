@@ -23,6 +23,14 @@ const SPLIT_SIZE = 0.6
 // 最多留著幾張畫好的圖片
 const MAX_TILES = 130
 
+// 這一級以內的圖磚是看全台灣時用的，只有十幾張，但是每一張要算最久
+// 所以做好就一直留著，拉遠時才不用每次重做
+const KEEP_LEVEL = 8
+
+// 圖磚要連續這麼久（毫秒）都用得到，才開始做
+// 快速縮放時，中間經過的那幾級一下子就用不到了，做了也是白做，還會讓畫面停頓
+const WAIT_TIME = 100
+
 // 記過的圖磚（包含還沒畫的）超過這麼多，就把很久沒用到的忘掉
 const MAX_NAMES = 600
 
@@ -191,13 +199,36 @@ function makeMaterial(texture) {
   return material
 }
 
+// 每一小格是兩個三角形，要寫出它們是哪幾個角（第幾個數字）
+// 切成一樣多格的圖磚，這份清單都一樣，所以算過就記下來
+const savedIndexes = {}
+
+function getIndexes(count) {
+  if (!savedIndexes[count]) {
+    // 一排有 count + 3 個角，因為最外面多一圈（看 makeGeometry 的第 3 步）
+    const row = count + 3
+    const indexes = new Uint16Array((count + 2) * (count + 2) * 6)
+    let n = 0
+    for (let j = 0; j < count + 2; j++) {
+      for (let i = 0; i < count + 2; i++) {
+        const a = j * row + i
+        const c = a + row
+        indexes.set([a, c, a + 1, a + 1, c, c + 1], n)
+        n += 6
+      }
+    }
+    savedIndexes[count] = indexes
+  }
+  return savedIndexes[count]
+}
+
 // 一張圖磚的立體地面：切成很多小格，每個角放在地形的高度
 // 查一次高度要花不少時間，所以先把需要的高度查好放進表格，同一個位置不查第二次
 function makeGeometry(tile, ground) {
-  const { area, level, x, y, left, top } = tile
+  const { area, level, x, y, left, top, right, bottom } = tile
   const count = level <= 8 ? 96 : level <= 15 ? 64 : 32
   const isDetail = level >= 12
-  const size = tile.right - left
+  const size = right - left
   const step = size / count
 
   // 1. 每個角的高度。算坡度要用旁邊的高度相減，所以外面多查 edge 格
@@ -216,7 +247,7 @@ function makeGeometry(tile, ground) {
   const getHeight = (i, j) => heights[(j + edge) * columns + i + edge]
   // 相減的兩個點離多遠（公里）
   const gapX = step * edge * 2
-  const gapY = ((tile.bottom - top) / count) * edge * 2
+  const gapY = ((bottom - top) / count) * edge * 2
 
   // 2. 旁邊 200 公尺的地方平均多高，用來判斷這裡是山谷還是山脊
   //    這個數字變化得很慢，所以很細的圖磚隔幾格才查一次，中間的用旁邊的來算
@@ -257,10 +288,21 @@ function makeGeometry(tile, ground) {
   const slopes = new Float32Array(total * 2)
   const rocks = new Float32Array(total * 4)
   const shades = new Float32Array(total)
-  const indexes = []
   const color = new THREE.Color()
   let colorName = null
   let n = 0
+
+  // 大部分的圖磚整張都在同一區、也沒有顏色特別的石頭
+  // 先用整張的範圍看一次，就不用每個角都查（一張有幾千個角）
+  const isOneArea = areas.every(
+    ({ county, box }) =>
+      !county ||
+      right < box[0] ||
+      left > box[2] ||
+      bottom < box[1] ||
+      top > box[3],
+  )
+  const hasRock = ground.hasRock(left, top, right, bottom)
 
   for (let j = -1; j <= count + 1; j++) {
     const cj = limit(j, 0, count)
@@ -270,8 +312,8 @@ function makeGeometry(tile, ground) {
       const px = getTileX(area, level, x + ci / count)
       const isSkirt = i < 0 || j < 0 || i > count || j > count
       const city = ground.getCity(px, py)
-      const near = findArea(px, py)
-      const rock = ground.getRock(px, py)
+      const near = isOneArea ? areas[0] : findArea(px, py)
+      const rock = hasRock ? ground.getRock(px, py) : null
       const meters = getHeight(ci, cj)
 
       positions[n * 3] = px - left
@@ -299,12 +341,6 @@ function makeGeometry(tile, ground) {
       rocks[n * 4 + 1] = color.g
       rocks[n * 4 + 2] = color.b
       rocks[n * 4 + 3] = rock?.part ?? 0
-
-      if (i <= count && j <= count) {
-        const a = (j + 1) * row + i + 1
-        const c = a + row
-        indexes.push(a, c, a + 1, a + 1, c, c + 1)
-      }
       n += 1
     }
   }
@@ -318,7 +354,7 @@ function makeGeometry(tile, ground) {
   add('slope', slopes, 2)
   add('rock', rocks, 4)
   add('shade', shades, 1)
-  geometry.setIndex(indexes)
+  geometry.setIndex(new THREE.BufferAttribute(getIndexes(count), 1))
   return geometry
 }
 
@@ -335,6 +371,9 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
   const tiles = {}
   let paintedLayers = null
   let version = 0
+  // 上一個畫面顯示了哪些圖磚、是什麼時候
+  let lastShown = []
+  let lastTime = 0
 
   // 用完的畫布。一張圖片有 512×512 個點，如果每畫一張就做一個新的畫布，
   // 舊的來不及回收，記憶體會一直增加，最後整個網頁會當掉
@@ -382,6 +421,17 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
       .filter((part) => part.canvas)
   }
 
+  // 已經下載好幾張；每個畫面每張圖磚都要問一次，所以只數數量，不做新的陣列
+  function countRoadImages(tile) {
+    let count = 0
+    tile.roadParts.forEach((part) => {
+      if (roadImages.get(part.key)) {
+        count += 1
+      }
+    })
+    return count
+  }
+
   // 這張圖磚的路網圖片是不是都有結果了（下載好或是失敗）
   function hasAllRoadImages(tile) {
     return tile.roadParts.every((part) => roadImages.isDone(part.key))
@@ -419,6 +469,9 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
         mesh: null,
         version: -1,
         time: 0,
+        // 上一次需要它是什麼時候、從什麼時候開始連續需要它
+        needTime: -1,
+        since: 0,
       }
     }
     return tiles[name]
@@ -535,7 +588,7 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
         // 路網圖片後來才下載好的話，要再畫一次
         // 一張圖磚最多用到 4 張路網圖片，等它們都有結果了才重畫，
         // 不然每到一張就重畫一次，同一張圖磚要畫 5 次
-        const count = roads ? getRoadImages(tile).length : 0
+        const count = roads ? countRoadImages(tile) : 0
         if (roads && count < tile.roadParts.length) {
           tile.roadParts.forEach(({ key }) => roadKeys.push({ key, distance }))
         }
@@ -543,6 +596,11 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
           tile.version !== version ||
           (tile.roadCount < count && hasAllRoadImages(tile))
         if (!tile.mesh || isOld) {
+          // 上一個畫面還不需要它的話，從現在開始算等了多久
+          if (tile.needTime !== lastTime) {
+            tile.since = now
+          }
+          tile.needTime = now
           needs.push({ tile, distance })
         }
         return tile.mesh
@@ -590,15 +648,14 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
       }
     })
 
-    // 顯示選出來的，其他的隱藏
-    Object.values(tiles).forEach((tile) => {
-      if (tile.mesh) {
-        tile.mesh.visible = false
-      }
+    // 顯示選出來的，上一個畫面顯示的先隱藏
+    lastShown.forEach((tile) => {
+      tile.mesh.visible = false
     })
     shown.forEach((tile) => {
       tile.mesh.visible = true
     })
+    lastShown = shown
 
     // 遠方的還沒好沒關係，只看附近的；width 差不多就是相機的距離
     const isFull = needs.every(
@@ -606,26 +663,33 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
     )
 
     // 近的先做；每次最多花 6 毫秒（至少做一張），畫面才不會停頓
+    // 還沒等夠久的先不做，但是要說還有事（isBusy），下一個畫面才會再來看
     needs.sort((a, b) => a.distance - b.distance)
     const start = performance.now()
     let isBusy = false
+    let hasBuilt = false
     needs.forEach(({ tile }) => {
       const tileData = loader.get(tile.dataKey)
       if (!tileData) {
         return
       }
-      if (!isBusy || performance.now() - start < 6) {
-        build(tile, tileData)
-      }
       isBusy = true
+      const isWaiting = now - tile.since < WAIT_TIME
+      if (!isWaiting && (!hasBuilt || performance.now() - start < 6)) {
+        build(tile, tileData)
+        hasBuilt = true
+      }
     })
+    lastTime = now
 
     // 近的路網圖片先下載
     roadKeys.sort((a, b) => a.distance - b.distance)
     roadImages.want(roadKeys.map(({ key }) => key))
 
-    // 圖片太多時，刪掉最久沒用到的
-    const names = Object.keys(tiles).filter((name) => tiles[name].mesh)
+    // 圖片太多時，刪掉最久沒用到的；看全台灣用的那幾張不算，也不刪
+    const names = Object.keys(tiles).filter(
+      (name) => tiles[name].mesh && tiles[name].level > KEEP_LEVEL,
+    )
     if (names.length > MAX_TILES) {
       names
         .sort((a, b) => tiles[a].time - tiles[b].time)
@@ -655,6 +719,7 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
     update,
     remove() {
       Object.keys(tiles).forEach(removeTile)
+      lastShown = []
       freeCanvases.length = 0
     },
   }

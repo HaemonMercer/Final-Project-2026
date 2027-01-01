@@ -113,12 +113,11 @@ export function makeRoadImages(onLoad) {
         }
       })
 
-      const list = Object.keys(saved).filter(
-        (key) => saved[key].state === 'ready' && !keys.includes(key),
-      )
+      // 留太多時，刪掉最久沒用到的；現在要用的不刪
       const extra = Object.keys(saved).length - MAX_SAVED
       if (extra > 0) {
-        list
+        Object.keys(saved)
+          .filter((key) => saved[key].state === 'ready' && !keys.includes(key))
           .sort((a, b) => saved[a].time - saved[b].time)
           .slice(0, extra)
           .forEach((key) => delete saved[key])

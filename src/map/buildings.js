@@ -292,8 +292,9 @@ export function makeBuilder(groundData, onDone) {
     const corridors = makeMesh(result.corridors, parts.corridor)
     const roofs = makeMesh(result.roofs, parts.roof)
     const houses = [walls, corridors, roofs].filter((mesh) => mesh)
+    // 一個一個加：這一張沒有房子的時候，add() 裡面不放東西，three.js 會顯示錯誤訊息
     const houseGroup = new THREE.Group()
-    houseGroup.add(...houses)
+    houses.forEach((mesh) => houseGroup.add(mesh))
 
     // 屋頂的四周都有牆，牆的影子已經包含屋頂的影子，所以屋頂不用再算一次
     if (roofs) {
@@ -304,7 +305,7 @@ export function makeBuilder(groundData, onDone) {
     const treeGroup = new THREE.Group()
     const cells = result.trees.map((list, i) => {
       const trees = makeTrees(list, parts)
-      treeGroup.add(...trees)
+      trees.forEach((mesh) => treeGroup.add(mesh))
       return {
         x: left + ((i % BUILDING_CELLS) + 0.5) * cellWidth,
         y: top + (Math.floor(i / BUILDING_CELLS) + 0.5) * cellHeight,
@@ -319,7 +320,7 @@ export function makeBuilder(groundData, onDone) {
       makeMesh(result.decks, parts.deck),
       makeMesh(result.sides, parts.roof),
     ].filter((mesh) => mesh)
-    roadGroup.add(...roads)
+    roads.forEach((mesh) => roadGroup.add(mesh))
 
     const group = new THREE.Group()
     group.add(houseGroup, roadGroup, treeGroup)

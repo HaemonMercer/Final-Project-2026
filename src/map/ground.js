@@ -22,6 +22,12 @@ const UNIT = 0.5
 // （查高度一秒鐘會做幾十萬次，這裡慢的話整個地圖都會卡）
 const GROUP_CELL = 0.25
 
+// 把地圖切成 2 公里的大格子，記下哪幾格碰得到特別細的地方（terrainAreas.js）
+// 大部分的格子都碰不到，查高度時就不用把 30 個地方全部比一遍
+const BIG_CELL = 2
+const BIG_COLUMNS = Math.ceil((COLUMNS * CELL) / BIG_CELL)
+const BIG_ROWS = Math.ceil((ROWS * CELL) / BIG_CELL)
+
 // 第幾欄、第幾列合成一個數字，當成 Map 的名稱；加 4000 是為了不要有負數
 function getGroupKey(column, row) {
   return (column + 4000) * 10000 + row + 4000
@@ -132,6 +138,30 @@ export function makeGround({ heights, cities, details }) {
     heights: details[i],
   }))
 
+  // 每一個大格子有沒有碰到特別細的地方：1 是有，0 是沒有
+  const hasDetail = new Uint8Array(BIG_COLUMNS * BIG_ROWS)
+  detailAreas.forEach((area) => {
+    const lastColumn = Math.floor((area.right - LEFT) / BIG_CELL)
+    const lastRow = Math.floor((area.bottom - TOP) / BIG_CELL)
+    for (
+      let row = Math.floor((area.top - TOP) / BIG_CELL);
+      row <= lastRow;
+      row++
+    ) {
+      for (
+        let column = Math.floor((area.left - LEFT) / BIG_CELL);
+        column <= lastColumn;
+        column++
+      ) {
+        const isInside =
+          column >= 0 && row >= 0 && column < BIG_COLUMNS && row < BIG_ROWS
+        if (isInside) {
+          hasDetail[row * BIG_COLUMNS + column] = 1
+        }
+      }
+    }
+  })
+
   // 石頭或泥土有特別顏色的地方，只有幾個
   const rockAreas = terrainAreas.filter((area) => area.color)
 
@@ -147,21 +177,29 @@ export function makeGround({ heights, cities, details }) {
 
   // 原本的地形有多高（公尺）
   function getLand(x, y) {
-    // 在特別細的地方，就用那裡的格子
-    for (let i = 0; i < detailAreas.length; i++) {
-      const area = detailAreas[i]
-      if (
-        x >= area.left &&
-        y >= area.top &&
-        x < area.right &&
-        y < area.bottom
-      ) {
-        return findHeight(
-          area.heights,
-          area.count,
-          (x - area.left) / area.cell,
-          (y - area.top) / area.cell,
-        )
+    // 先看這個位置的大格子有沒有碰到特別細的地方，沒有就不用一個一個比
+    // 在大格子的範圍外面時（很遠的海上）不確定，所以照樣比
+    const column = Math.floor((x - LEFT) / BIG_CELL)
+    const row = Math.floor((y - TOP) / BIG_CELL)
+    const isOutside =
+      column < 0 || row < 0 || column >= BIG_COLUMNS || row >= BIG_ROWS
+    if (isOutside || hasDetail[row * BIG_COLUMNS + column] === 1) {
+      // 在特別細的地方，就用那裡的格子
+      for (let i = 0; i < detailAreas.length; i++) {
+        const area = detailAreas[i]
+        if (
+          x >= area.left &&
+          y >= area.top &&
+          x < area.right &&
+          y < area.bottom
+        ) {
+          return findHeight(
+            area.heights,
+            area.count,
+            (x - area.left) / area.cell,
+            (y - area.top) / area.cell,
+          )
+        }
       }
     }
     return findHeight(
@@ -205,5 +243,19 @@ export function makeGround({ heights, cities, details }) {
     return null
   }
 
-  return { getCity, getMeters, getRock }
+  // 這個範圍（左、上、右、下）有沒有碰到石頭顏色特別的地方
+  // 大部分的圖磚都沒有，整張就不用一個點一個點查 getRock
+  function hasRock(left, top, right, bottom) {
+    return rockAreas.some((area) => {
+      const size = (area.count - 1) * area.cell
+      return (
+        left < area.left + size &&
+        right > area.left &&
+        top < area.top + size &&
+        bottom > area.top
+      )
+    })
+  }
+
+  return { getCity, getMeters, getRock, hasRock }
 }
