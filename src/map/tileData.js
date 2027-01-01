@@ -6,7 +6,7 @@ const LIST_URL = 'https://tiles.openfreemap.org/planet'
 
 // 同時最多下載幾張、最多留著幾張
 const MAX_LOADING = 8
-const MAX_SAVED = 90
+const MAX_SAVED = 64
 
 // 圖磚的網址裡有資料的日期，會一直更新，所以要先問現在是哪一個
 let urlPromise = null

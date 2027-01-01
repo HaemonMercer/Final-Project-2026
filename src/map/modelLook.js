@@ -266,6 +266,8 @@ export function cutModelFloor(model, cut) {
     if (part.material?.lookFrame) {
       const frame = part.material.lookFrame
       part.material = part.material.clone()
+      // 記下這是複製出來的，模型不用的時候可以直接刪（看 loadModel.js）
+      part.material.isCopy = true
       addModelLook(part.material, frame, cut)
     }
   })

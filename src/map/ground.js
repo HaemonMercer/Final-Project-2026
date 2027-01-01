@@ -17,9 +17,18 @@ const ROWS = 4000
 // 檔案裡高度的單位是 0.5 公尺，這樣可以存成整數
 const UNIT = 0.5
 
-// 每一公里見方有哪些場館和景點，找附近的場館時才不用全部找一遍
+// 把地圖切成 250 公尺的小格子，記下每一格會被哪些場館和景點弄平
+// 查高度時只要看那一格，不用把附近幾公里的場館全部算一遍
+// （查高度一秒鐘會做幾十萬次，這裡慢的話整個地圖都會卡）
+const GROUP_CELL = 0.25
+
+// 第幾欄、第幾列合成一個數字，當成 Map 的名稱；加 4000 是為了不要有負數
+function getGroupKey(column, row) {
+  return (column + 4000) * 10000 + row + 4000
+}
+
 function groupVenues() {
-  const groups = {}
+  const groups = new Map()
   ;[...venues, ...landmarks].forEach((venue) => {
     // 山頂和海邊的石頭要跟著原本的地形，旁邊不能弄平
     if (venue.isNature) {
@@ -29,13 +38,30 @@ function groupVenues() {
     // 旁邊這麼大的範圍是平的（公里）；景點比較密，不用留太多
     const least = landmarks.includes(venue) ? 0 : 60
     const flat = Math.max(venue.radius ?? 0, least) / 1000
-    const item = { ...place, venue: venue, flat: flat }
+    if (flat === 0) {
+      return
+    }
+    const item = { x: place.x, y: place.y, ground: venue.ground ?? 0, flat }
 
-    // 旁邊的格子也要放，場館在格子邊緣時才不會漏掉
-    for (let i = -1; i <= 1; i++) {
-      for (let j = -1; j <= 1; j++) {
-        const key = Math.floor(place.x + i) + ',' + Math.floor(place.y + j)
-        groups[key] = [...(groups[key] ?? []), item]
+    // 離場館 flat 的 2 倍以內才會被弄平，碰得到的格子都要記
+    const far = flat * 2
+    const lastColumn = Math.floor((place.x + far) / GROUP_CELL)
+    const lastRow = Math.floor((place.y + far) / GROUP_CELL)
+    for (
+      let column = Math.floor((place.x - far) / GROUP_CELL);
+      column <= lastColumn;
+      column++
+    ) {
+      for (
+        let row = Math.floor((place.y - far) / GROUP_CELL);
+        row <= lastRow;
+        row++
+      ) {
+        const key = getGroupKey(column, row)
+        if (!groups.has(key)) {
+          groups.set(key, [])
+        }
+        groups.get(key).push(item)
       }
     }
   })
@@ -95,6 +121,20 @@ function findHeight(heights, columns, px, py) {
 export function makeGround({ heights, cities, details }) {
   const venueGroups = groupVenues()
 
+  // 特別細的地方，先算好右邊和下面到哪裡，查的時候比較快
+  const detailAreas = terrainAreas.map((area, i) => ({
+    left: area.left,
+    top: area.top,
+    right: area.left + (area.count - 1) * area.cell,
+    bottom: area.top + (area.count - 1) * area.cell,
+    cell: area.cell,
+    count: area.count,
+    heights: details[i],
+  }))
+
+  // 石頭或泥土有特別顏色的地方，只有幾個
+  const rockAreas = terrainAreas.filter((area) => area.color)
+
   // 這個位置在第幾個縣市，0 是海
   function getCity(x, y) {
     const column = Math.round((x - LEFT) / CELL)
@@ -108,12 +148,20 @@ export function makeGround({ heights, cities, details }) {
   // 原本的地形有多高（公尺）
   function getLand(x, y) {
     // 在特別細的地方，就用那裡的格子
-    for (let i = 0; i < terrainAreas.length; i++) {
-      const { left, top, cell, count } = terrainAreas[i]
-      const px = (x - left) / cell
-      const py = (y - top) / cell
-      if (px >= 0 && py >= 0 && px < count - 1 && py < count - 1) {
-        return findHeight(details[i], count, px, py)
+    for (let i = 0; i < detailAreas.length; i++) {
+      const area = detailAreas[i]
+      if (
+        x >= area.left &&
+        y >= area.top &&
+        x < area.right &&
+        y < area.bottom
+      ) {
+        return findHeight(
+          area.heights,
+          area.count,
+          (x - area.left) / area.cell,
+          (y - area.top) / area.cell,
+        )
       }
     }
     return findHeight(
@@ -129,22 +177,27 @@ export function makeGround({ heights, cities, details }) {
     let meters = getLand(x, y)
 
     // 場館的旁邊要弄平，模型才不會一半埋在土裡
-    const near = venueGroups[Math.floor(x) + ',' + Math.floor(y)] ?? []
-    near.forEach((item) => {
-      const distance = Math.hypot(item.x - x, item.y - y)
-      const part = limit(2 - distance / item.flat, 0, 1)
-      meters = meters * (1 - part) + (item.venue.ground ?? 0) * part
-    })
+    const near = venueGroups.get(
+      getGroupKey(Math.floor(x / GROUP_CELL), Math.floor(y / GROUP_CELL)),
+    )
+    if (near) {
+      for (let i = 0; i < near.length; i++) {
+        const item = near[i]
+        const distance = Math.hypot(item.x - x, item.y - y)
+        const part = limit(2 - distance / item.flat, 0, 1)
+        meters = meters * (1 - part) + item.ground * part
+      }
+    }
     return meters
   }
 
   // 這裡的石頭或泥土是什麼顏色：{ color, part }，part 是混多少（0 到 1）
   // 一般的地方回傳 null
   function getRock(x, y) {
-    for (const { left, top, cell, count, color, part } of terrainAreas) {
+    for (const { left, top, cell, count, color, part } of rockAreas) {
       const size = ((count - 1) * cell) / 2
       const distance = Math.hypot(x - left - size, y - top - size) / size
-      if (color && distance < 1) {
+      if (distance < 1) {
         // 越靠近邊緣越淡
         return { color: color, part: part * limit((1 - distance) * 3, 0, 1) }
       }

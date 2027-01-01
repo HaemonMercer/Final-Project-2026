@@ -128,6 +128,9 @@ export async function makeTerrain() {
   // 把整個地形往下藏一點（公里）；靠近地面時，上面會蓋著更精細的街道（groundTiles.js）
   function sink(kilometers) {
     group.position.y = -kilometers
+    // 藏到最下面時，上面已經被街道蓋滿了；看不到的東西就不用畫，
+    // 顯示卡每次可以少畫幾十萬個三角形
+    group.visible = kilometers < 0.59
   }
 
   return { group, lands, update, getLift, sink }

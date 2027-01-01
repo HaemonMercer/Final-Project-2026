@@ -42,43 +42,72 @@ const TOWN_COLORS = {
   military: '#d6d3c0a0',
 }
 
+// 每條線的範圍，4 個數字一組：左、上、右、下
+// 放大之後，同一張圖磚的資料會切成 64 小張來畫，每畫一張都要知道哪些線在外面；
+// 如果每次都把所有的線掃一遍會很慢，所以算過就記下來
+// WeakMap：圖磚的資料刪掉時，記在這裡的也會跟著刪掉
+const savedBoxes = new WeakMap()
+
+function getBoxes(item) {
+  let boxes = savedBoxes.get(item)
+  if (!boxes) {
+    boxes = new Float32Array(item.lines.length * 4)
+    item.lines.forEach((line, n) => {
+      let left = Infinity
+      let right = -Infinity
+      let top = Infinity
+      let bottom = -Infinity
+      for (let i = 0; i < line.length; i += 2) {
+        left = Math.min(left, line[i])
+        right = Math.max(right, line[i])
+        top = Math.min(top, line[i + 1])
+        bottom = Math.max(bottom, line[i + 1])
+      }
+      boxes.set([left, top, right, bottom], n * 4)
+    })
+    savedBoxes.set(item, boxes)
+  }
+  return boxes
+}
+
+// 畫到一半要用的另外兩張畫布（路網、車道線），每次都用同一張，不用一直做新的
+let roadCanvas = null
+let laneCanvas = null
+
+// 把畫布變成 PAINT_SIZE 大小的空白畫布；重新設定寬度，上面的東西和畫筆的設定都會清掉
+function clearCanvas(canvas) {
+  canvas.width = PAINT_SIZE
+  canvas.height = PAINT_SIZE
+  return canvas
+}
+
+// canvas：要畫在哪一張畫布上，原本的內容會清掉
 // data：圖磚的資料，layers：哪些圖層要顯示
 // level：第幾級，part：這張圖片是資料裡的哪一塊 { x, y, size }，0 到 1
 // images：官方路網的圖片 [{ canvas, x, y, size }]，位置是 0 到 1
-export function paintTile(data, layers, level, part, images) {
-  const canvas = document.createElement('canvas')
-  canvas.width = PAINT_SIZE
-  canvas.height = PAINT_SIZE
+export function paintTile(canvas, data, layers, level, part, images) {
+  clearCanvas(canvas)
   const pen = canvas.getContext('2d')
   const scale = PAINT_SIZE / part.size
   // 1px 等於幾公尺
   const meters = 36720000 / 2 ** level / PAINT_SIZE
 
-  // 完全在圖片外面的線就不用畫
-  function isOutside(line, extra) {
-    let left = Infinity
-    let right = -Infinity
-    let top = Infinity
-    let bottom = -Infinity
-    for (let i = 0; i < line.length; i += 2) {
-      left = Math.min(left, line[i])
-      right = Math.max(right, line[i])
-      top = Math.min(top, line[i + 1])
-      bottom = Math.max(bottom, line[i + 1])
-    }
+  // 完全在圖片外面的線就不用畫；boxes 是 getBoxes 算好的範圍，n 是第幾條線
+  function isOutside(boxes, n, extra) {
     const far = extra / scale
     return (
-      right < part.x - far ||
-      left > part.x + part.size + far ||
-      bottom < part.y - far ||
-      top > part.y + part.size + far
+      boxes[n * 4 + 2] < part.x - far ||
+      boxes[n * 4] > part.x + part.size + far ||
+      boxes[n * 4 + 3] < part.y - far ||
+      boxes[n * 4 + 1] > part.y + part.size + far
     )
   }
 
   // 把很多條線加進同一個路徑，之後一次畫完比較快
   function addLines(path, item, extra) {
-    item.lines.forEach((line) => {
-      if (isOutside(line, extra)) {
+    const boxes = getBoxes(item)
+    item.lines.forEach((line, n) => {
+      if (isOutside(boxes, n, extra)) {
         return
       }
       for (let i = 0; i < line.length; i += 2) {
@@ -194,9 +223,8 @@ export function paintTile(data, layers, level, part, images) {
     if (images.length === 0) {
       return
     }
-    const picture = document.createElement('canvas')
-    picture.width = PAINT_SIZE
-    picture.height = PAINT_SIZE
+    roadCanvas ??= document.createElement('canvas')
+    const picture = clearCanvas(roadCanvas)
     const picturePen = picture.getContext('2d')
     picturePen.imageSmoothingQuality = 'high'
     images.forEach(({ canvas: road, x, y, size }) => {
@@ -309,9 +337,8 @@ export function paintTile(data, layers, level, part, images) {
 
   // 車道線先畫在另一張透明的圖上，把路口裡面的線擦掉，再貼到地圖上
   function paintLanes(roads) {
-    const layer = document.createElement('canvas')
-    layer.width = PAINT_SIZE
-    layer.height = PAINT_SIZE
+    laneCanvas ??= document.createElement('canvas')
+    const layer = clearCanvas(laneCanvas)
     const layerPen = layer.getContext('2d')
     layerPen.lineJoin = 'round'
     const thin = Math.max(0.25 / meters, 0.6)
@@ -375,8 +402,9 @@ export function paintTile(data, layers, level, part, images) {
       if (!isPlain) {
         return
       }
-      item.lines.forEach((line) => {
-        if (isOutside(line, 40)) {
+      const boxes = getBoxes(item)
+      item.lines.forEach((line, n) => {
+        if (isOutside(boxes, n, 40)) {
           return
         }
         const points = line.map(
@@ -485,6 +513,4 @@ export function paintTile(data, layers, level, part, images) {
       })
       .map(({ x, y, half }) => ({ x, y, radius: half + 2 / meters }))
   }
-
-  return canvas
 }

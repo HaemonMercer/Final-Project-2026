@@ -141,16 +141,25 @@ function makeBuildingParts() {
   }
 }
 
+// 資料交給顯示卡之後，電腦這邊的那一份就不用留著
+// 一張圖磚的房子有好幾 MB，幾十張都留著會佔掉很多記憶體
+function freeArray() {
+  this.array = null
+}
+
 function makeMesh({ positions, normals, colors, uvs, indexes }, material) {
   const geometry = new THREE.BufferGeometry()
   const add = (name, array, size, isPart) =>
-    geometry.setAttribute(name, new THREE.BufferAttribute(array, size, isPart))
+    geometry.setAttribute(
+      name,
+      new THREE.BufferAttribute(array, size, isPart).onUpload(freeArray),
+    )
   add('position', positions, 3)
   // true 代表用 byte 存的數字要換回 0 到 1
   add('normal', normals, 3, true)
   add('color', colors, 3, true)
   add('uv', uvs, 2)
-  geometry.setIndex(new THREE.BufferAttribute(indexes, 1))
+  geometry.setIndex(new THREE.BufferAttribute(indexes, 1).onUpload(freeArray))
 
   const mesh = new THREE.Mesh(geometry, material)
   mesh.castShadow = true

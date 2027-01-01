@@ -103,6 +103,11 @@ function TaiwanMap({
   const [labels, setLabels] = useState([])
   const [hasError, setHasError] = useState(false)
 
+  // 顯示卡的記憶體不夠時，瀏覽器會把 3D 畫面收走，這時要重新做一張地圖
+  // restarts：重做了幾次，lostViewRef：畫面被收走時看到哪裡
+  const [restarts, setRestarts] = useState(0)
+  const lostViewRef = useRef(null)
+
   const width = view.width
 
   // 可以出現在地圖上的場館
@@ -257,21 +262,33 @@ function TaiwanMap({
       : toLatLng(x, y)
   }
 
-  // 第一次出現時做出 3D 地圖，離開這一頁時收掉
+  // 3D 畫面被瀏覽器收走了：記下看到哪裡，重新做一張地圖
+  // 最多重做 3 次，還是不行就請使用者重新整理
+  function handleLost(lastView) {
+    lostViewRef.current = lastView
+    if (restarts < 3) {
+      setState('loading')
+      setRestarts(restarts + 1)
+    } else {
+      setState('error')
+    }
+  }
+
+  // 第一次出現時做出 3D 地圖，離開這一頁時收掉；restarts 改變時會重新做一張
   useEffect(() => {
     if (!hasWebGL) {
       return
     }
 
     const map = createMap(boxRef.current)
-    map.jumpTo(firstGoal)
+    map.jumpTo(lostViewRef.current ?? firstGoal)
     mapRef.current = map
 
     return () => {
       map.remove()
       mapRef.current = null
     }
-  }, [firstGoal])
+  }, [firstGoal, restarts])
 
   // 每次重新畫都換成最新的函式，裡面才會是最新的 State
   // 也要把新的文字放到對的位置
@@ -287,6 +304,7 @@ function TaiwanMap({
       },
       onLabels: (newLabels) => setLabels(newLabels),
       onError: (isError) => setHasError(isError),
+      onLost: handleLost,
       onMove: handleMove,
       onPoint: handlePoint,
       canTurn: () => pointedDramas.length > 1,
@@ -339,6 +357,7 @@ function TaiwanMap({
     onlyToday,
     nearby,
     isWholeMap,
+    restarts,
   ])
 
   // goal 換成新的，就飛過去；北方轉回上面

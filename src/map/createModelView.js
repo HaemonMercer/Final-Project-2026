@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { loadModel } from './loadModel.js'
+import { loadModel, removeModel } from './loadModel.js'
 import { addLights, addReflection } from './sky.js'
 
 // 場館資料裡的小畫面，只放一個模型，會慢慢自己轉
@@ -64,9 +64,14 @@ export function createModelView(box, venue, onState) {
   })
 
   let isRemoved = false
+  let shownModel = null
   loadModel(venue.model3d)
     .then((model) => {
-      if (!isRemoved) {
+      if (isRemoved) {
+        // 下載到一半就關掉了，這個模型用不到了
+        removeModel(model)
+      } else {
+        shownModel = model
         scene.add(model)
         onState('ready')
       }
@@ -85,6 +90,9 @@ export function createModelView(box, venue, onState) {
   return () => {
     isRemoved = true
     renderer.setAnimationLoop(null)
+    if (shownModel) {
+      removeModel(shownModel)
+    }
     controls.dispose()
     renderer.dispose()
     renderer.forceContextLoss()

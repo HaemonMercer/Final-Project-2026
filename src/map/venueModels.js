@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import venues from '../data/venues.js'
 import { getVenuePlace, VENUE_WIDTH } from '../places.js'
-import { loadModel } from './loadModel.js'
+import { loadModel, removeModel } from './loadModel.js'
 import { cutModelFloor } from './modelLook.js'
 import { makeRoadMask } from './roadMask.js'
 import { getMountainScale } from './terrain.js'
@@ -15,11 +15,18 @@ const DETAIL_WIDTH = 2.5
 // 畫面比這個寬度小（公里），才看得清楚模型旁邊的馬路，這時模型的地板才需要讓開馬路
 const ROAD_WIDTH = 1.5
 
+// 模型這麼久（毫秒）沒用到，就從記憶體拿掉，要用的時候再下載
+// 不拿掉的話，逛過的模型會一直留著，記憶體越用越多
+const KEEP_TIME = 20000
+
 // 管理地圖上所有場館的 3D 模型
 // 離得很遠時模型會放大，才看得清楚；放大到街道就變成真正的大小
 // onLoad：模型下載好了要做的事（重新畫一次畫面）
 export function makeVenueModels(terrain, onLoad) {
   const group = new THREE.Group()
+
+  // 地圖是不是已經關掉了
+  let isRemoved = false
 
   // 有演出的場館，底下有一圈紅色；選了場館之後，只有選到的才有
   const ringGeometry = new THREE.RingGeometry(1.02, 1.1, 64)
@@ -61,8 +68,14 @@ export function makeVenueModels(terrain, onLoad) {
       // 附近馬路的圖（roadMask.js），還沒做就是 null
       roads: null,
       isLoadingRoads: false,
+      // 上次出現在畫面上、上次用到精細模型的時間
+      shownTime: 0,
+      detailTime: 0,
     }
   })
+
+  // 用場館的 id 找，比一個一個找快
+  const itemsById = new Map(items.map((item) => [item.venue.id, item]))
 
   // 場館的地面在畫面裡有多高（公里）
   function getGround(venue, width) {
@@ -82,6 +95,11 @@ export function makeVenueModels(terrain, onLoad) {
 
     loadModel(url)
       .then((model) => {
+        // 下載到一半地圖就關掉了，這個模型用不到了
+        if (isRemoved) {
+          removeModel(model)
+          return
+        }
         item[name] = model
         model.traverse((part) => {
           part.renderOrder = 2
@@ -101,6 +119,31 @@ export function makeVenueModels(terrain, onLoad) {
       })
   }
 
+  // 把一個場館下載好的模型拿掉；name 是 'small' 或 'detail'
+  function unload(item, name) {
+    if (item[name]) {
+      removeModel(item[name])
+      item[name] = null
+      item[name === 'small' ? 'isLoadingSmall' : 'isLoadingDetail'] = false
+    }
+  }
+
+  // 很久沒用到的模型拿掉
+  function unloadOld(item, now) {
+    if (now - item.detailTime > KEEP_TIME) {
+      unload(item, 'detail')
+    }
+    if (now - item.shownTime > KEEP_TIME) {
+      unload(item, 'small')
+      // 馬路的圖也不用留著
+      if (item.roads) {
+        item.roads.texture.dispose()
+        item.roads = null
+        item.isLoadingRoads = false
+      }
+    }
+  }
+
   // 模型的地板（廣場、草地）不可以蓋住馬路：查出附近的馬路，交給模型的材質
   function loadRoads(item) {
     if (item.isLoadingRoads) {
@@ -112,6 +155,11 @@ export function makeVenueModels(terrain, onLoad) {
       .then((roads) => {
         // 附近沒有馬路就不用改
         if (!roads) {
+          return
+        }
+        // 做到一半地圖就關掉了，這張圖用不到了
+        if (isRemoved) {
+          roads.texture.dispose()
           return
         }
         item.roads = roads
@@ -136,6 +184,7 @@ export function makeVenueModels(terrain, onLoad) {
   // data：VenueMap 傳來的狀態，speed：動畫一次前進多少
   function update(view, pixel, data, speed) {
     const { width } = view
+    const now = performance.now()
     let isMoving = false
 
     // 1. 找出可以顯示的場館
@@ -205,8 +254,10 @@ export function makeVenueModels(terrain, onLoad) {
 
       root.visible = item.appear > 0.02
       if (!root.visible) {
+        unloadOld(item, now)
         return
       }
+      item.shownTime = now
 
       // 公尺換成公里，所以乘 0.001
       root.scale.setScalar(item.scale * item.appear * 0.001)
@@ -225,6 +276,11 @@ export function makeVenueModels(terrain, onLoad) {
       }
 
       const useDetail = item.detail && (isDetail || !item.small)
+      // 精細的模型有在用就記下時間，太久沒用到的會拿掉
+      if (isDetail || useDetail) {
+        item.detailTime = now
+      }
+      unloadOld(item, now)
       if (item.detail) {
         item.detail.visible = Boolean(useDetail)
       }
@@ -251,5 +307,16 @@ export function makeVenueModels(terrain, onLoad) {
     )
   }
 
-  return { group, items, update, getGround, isCovered }
+  // 離開地圖時，把所有模型都拿掉
+  function remove() {
+    isRemoved = true
+    items.forEach((item) => {
+      unload(item, 'small')
+      unload(item, 'detail')
+      item.roads?.texture.dispose()
+      item.roads = null
+    })
+  }
+
+  return { group, items, itemsById, update, getGround, isCovered, remove }
 }

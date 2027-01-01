@@ -21,7 +21,13 @@ const LAST_LEVEL = 17
 const SPLIT_SIZE = 0.6
 
 // 最多留著幾張畫好的圖片
-const MAX_TILES = 170
+const MAX_TILES = 130
+
+// 記過的圖磚（包含還沒畫的）超過這麼多，就把很久沒用到的忘掉
+const MAX_NAMES = 600
+
+// 最多留幾個空的畫布等著再用
+const MAX_FREE_CANVASES = 6
 
 // 不同海拔（公尺）的地面顏色：平地、丘陵、森林、高山的草原、山頂的碎石
 const LAND_COLORS = [
@@ -186,73 +192,126 @@ function makeMaterial(texture) {
 }
 
 // 一張圖磚的立體地面：切成很多小格，每個角放在地形的高度
+// 查一次高度要花不少時間，所以先把需要的高度查好放進表格，同一個位置不查第二次
 function makeGeometry(tile, ground) {
   const { area, level, x, y, left, top } = tile
   const count = level <= 8 ? 96 : level <= 15 ? 64 : 32
   const isDetail = level >= 12
-  const positions = []
-  const lands = []
-  const slopes = []
-  const rocks = []
-  const shades = []
-  const uvs = []
-  const indexes = []
-  const color = new THREE.Color()
-
-  // 隔多遠的高度相減來算坡度（公里），越細的圖磚看得到越小的起伏
   const size = tile.right - left
-  const gap = Math.max(size / count, 0.02)
+  const step = size / count
 
-  // 最外面多一圈，位置一樣但是低一點，像裙子一樣遮住旁邊圖磚的縫
-  const row = count + 3
-  for (let j = -1; j <= count + 1; j++) {
-    const partY = limit(j, 0, count) / count
-    const py = getTileY(area, level, y + partY)
-    for (let i = -1; i <= count + 1; i++) {
-      const partX = limit(i, 0, count) / count
-      const px = getTileX(area, level, x + partX)
-      const isSkirt = i < 0 || j < 0 || i > count || j > count
-      const city = ground.getCity(px, py)
-      const near = findArea(px, py)
-      const rock = ground.getRock(px, py)
-      const meters = ground.getMeters(px, py)
+  // 1. 每個角的高度。算坡度要用旁邊的高度相減，所以外面多查 edge 格
+  //    隔大約 20 公尺（至少 1 格）相減，越細的圖磚看得到越小的起伏
+  const edge = Math.max(1, Math.round(0.02 / step))
+  const columns = count + 1 + edge * 2
+  const heights = new Float32Array(columns * columns)
+  for (let j = 0; j < columns; j++) {
+    const py = getTileY(area, level, y + (j - edge) / count)
+    for (let i = 0; i < columns; i++) {
+      const px = getTileX(area, level, x + (i - edge) / count)
+      heights[j * columns + i] = ground.getMeters(px, py)
+    }
+  }
+  // 第 i 欄、第 j 列的高度；i、j 可以比 0 小、比 count 大（最多 edge 格）
+  const getHeight = (i, j) => heights[(j + edge) * columns + i + edge]
+  // 相減的兩個點離多遠（公里）
+  const gapX = step * edge * 2
+  const gapY = ((tile.bottom - top) / count) * edge * 2
 
-      positions.push(px - left, 0, py - top)
-      uvs.push(partX, 1 - partY)
-      lands.push(
-        meters - (isSkirt ? size * 25 : 0),
-        city === 0 && isDetail ? DETAIL_SEA : city,
-        // 不是這一區的就隱藏，例如台灣海峽的圖磚不能蓋住移過來的金門
-        near === area ? 0 : 1,
-      )
-      slopes.push(
-        (ground.getMeters(px + gap, py) - ground.getMeters(px - gap, py)) /
-          (gap * 2000),
-        (ground.getMeters(px, py + gap) - ground.getMeters(px, py - gap)) /
-          (gap * 2000),
-      )
-      // 比旁邊低多少：山谷是正的，山脊是負的
-      const around =
+  // 2. 旁邊 200 公尺的地方平均多高，用來判斷這裡是山谷還是山脊
+  //    這個數字變化得很慢，所以很細的圖磚隔幾格才查一次，中間的用旁邊的來算
+  const skip = step < 0.0125 ? 8 : step < 0.025 ? 4 : step < 0.05 ? 2 : 1
+  const aroundColumns = count / skip + 1
+  const arounds = new Float32Array(aroundColumns * aroundColumns)
+  for (let j = 0; j < aroundColumns; j++) {
+    const py = getTileY(area, level, y + (j * skip) / count)
+    for (let i = 0; i < aroundColumns; i++) {
+      const px = getTileX(area, level, x + (i * skip) / count)
+      arounds[j * aroundColumns + i] =
         (ground.getMeters(px - 0.2, py) +
           ground.getMeters(px + 0.2, py) +
           ground.getMeters(px, py - 0.2) +
           ground.getMeters(px, py + 0.2)) /
         4
-      shades.push(limit((around - meters) / 60, -0.5, 1))
-      color.set(rock?.color ?? ROCK_COLOR)
-      rocks.push(color.r, color.g, color.b, rock?.part ?? 0)
+    }
+  }
+  function getAround(i, j) {
+    const column = Math.min(Math.floor(i / skip), aroundColumns - 2)
+    const row = Math.min(Math.floor(j / skip), aroundColumns - 2)
+    const partX = i / skip - column
+    const partY = j / skip - row
+    const n = row * aroundColumns + column
+    const above = arounds[n] * (1 - partX) + arounds[n + 1] * partX
+    const below =
+      arounds[n + aroundColumns] * (1 - partX) +
+      arounds[n + aroundColumns + 1] * partX
+    return above * (1 - partY) + below * partY
+  }
+
+  // 3. 每個角的資料。最外面多一圈，位置一樣但是低一點，像裙子一樣遮住旁邊圖磚的縫
+  const row = count + 3
+  const total = row * row
+  const positions = new Float32Array(total * 3)
+  const uvs = new Float32Array(total * 2)
+  const lands = new Float32Array(total * 3)
+  const slopes = new Float32Array(total * 2)
+  const rocks = new Float32Array(total * 4)
+  const shades = new Float32Array(total)
+  const indexes = []
+  const color = new THREE.Color()
+  let colorName = null
+  let n = 0
+
+  for (let j = -1; j <= count + 1; j++) {
+    const cj = limit(j, 0, count)
+    const py = getTileY(area, level, y + cj / count)
+    for (let i = -1; i <= count + 1; i++) {
+      const ci = limit(i, 0, count)
+      const px = getTileX(area, level, x + ci / count)
+      const isSkirt = i < 0 || j < 0 || i > count || j > count
+      const city = ground.getCity(px, py)
+      const near = findArea(px, py)
+      const rock = ground.getRock(px, py)
+      const meters = getHeight(ci, cj)
+
+      positions[n * 3] = px - left
+      positions[n * 3 + 2] = py - top
+      uvs[n * 2] = ci / count
+      uvs[n * 2 + 1] = 1 - cj / count
+      lands[n * 3] = meters - (isSkirt ? size * 25 : 0)
+      lands[n * 3 + 1] = city === 0 && isDetail ? DETAIL_SEA : city
+      // 不是這一區的就隱藏，例如台灣海峽的圖磚不能蓋住移過來的金門
+      lands[n * 3 + 2] = near === area ? 0 : 1
+      slopes[n * 2] =
+        (getHeight(ci + edge, cj) - getHeight(ci - edge, cj)) / (gapX * 1000)
+      slopes[n * 2 + 1] =
+        (getHeight(ci, cj + edge) - getHeight(ci, cj - edge)) / (gapY * 1000)
+      // 比旁邊低多少：山谷是正的，山脊是負的
+      shades[n] = limit((getAround(ci, cj) - meters) / 60, -0.5, 1)
+
+      // 顏色的名稱換成數字很慢，和上一個角一樣就不用再換
+      const newName = rock?.color ?? ROCK_COLOR
+      if (newName !== colorName) {
+        colorName = newName
+        color.set(newName)
+      }
+      rocks[n * 4] = color.r
+      rocks[n * 4 + 1] = color.g
+      rocks[n * 4 + 2] = color.b
+      rocks[n * 4 + 3] = rock?.part ?? 0
 
       if (i <= count && j <= count) {
         const a = (j + 1) * row + i + 1
         const c = a + row
         indexes.push(a, c, a + 1, a + 1, c, c + 1)
       }
+      n += 1
     }
   }
 
   const geometry = new THREE.BufferGeometry()
-  const add = (name, list, size) =>
-    geometry.setAttribute(name, new THREE.Float32BufferAttribute(list, size))
+  const add = (name, list, itemSize) =>
+    geometry.setAttribute(name, new THREE.BufferAttribute(list, itemSize))
   add('position', positions, 3)
   add('uv', uvs, 2)
   add('land', lands, 3)
@@ -276,6 +335,23 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
   const tiles = {}
   let paintedLayers = null
   let version = 0
+
+  // 用完的畫布。一張圖片有 512×512 個點，如果每畫一張就做一個新的畫布，
+  // 舊的來不及回收，記憶體會一直增加，最後整個網頁會當掉
+  // 所以圖片交給顯示卡之後，畫布就拿回來畫下一張
+  const freeCanvases = []
+
+  function takeCanvas() {
+    return freeCanvases.pop() ?? document.createElement('canvas')
+  }
+
+  // 把貼圖用的畫布拿回來
+  function freeCanvas(texture) {
+    if (texture.image && freeCanvases.length < MAX_FREE_CANVASES) {
+      freeCanvases.push(texture.image)
+    }
+    texture.image = null
+  }
 
   // 這張圖磚要用哪幾張官方路網圖片
   function findRoadParts(level, x, y) {
@@ -304,6 +380,11 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
     return tile.roadParts
       .map((part) => ({ ...part, canvas: roadImages.get(part.key) }))
       .filter((part) => part.canvas)
+  }
+
+  // 這張圖磚的路網圖片是不是都有結果了（下載好或是失敗）
+  function hasAllRoadImages(tile) {
+    return tile.roadParts.every((part) => roadImages.isDone(part.key))
   }
 
   function getTile(area, level, x, y) {
@@ -347,12 +428,15 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
   function build(tile, data) {
     const images = getRoadImages(tile)
     const { level, part } = tile
-    const canvas = paintTile(data, paintedLayers, level, part, images)
+    const canvas = takeCanvas()
+    paintTile(canvas, data, paintedLayers, level, part, images)
     tile.roadCount = images.length
     if (!tile.mesh) {
       const texture = new THREE.CanvasTexture(canvas)
       texture.colorSpace = THREE.SRGBColorSpace
       texture.anisotropy = maxAnisotropy
+      // 圖片交給顯示卡之後，three.js 會執行 onUpdate，這時畫布就可以拿回來
+      texture.onUpdate = freeCanvas
       tile.mesh = new THREE.Mesh(
         makeGeometry(tile, ground),
         makeMaterial(texture),
@@ -366,6 +450,8 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
       group.add(tile.mesh)
     } else {
       const { map } = tile.mesh.material
+      // 上一張還沒交給顯示卡就要換掉的話，先把它的畫布拿回來
+      freeCanvas(map)
       map.image = canvas
       map.needsUpdate = true
     }
@@ -377,6 +463,7 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
     if (mesh) {
       mesh.removeFromParent()
       mesh.geometry.dispose()
+      freeCanvas(mesh.material.map)
       mesh.material.map.dispose()
       mesh.material.dispose()
     }
@@ -446,11 +533,15 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
 
       if (!isSplit) {
         // 路網圖片後來才下載好的話，要再畫一次
+        // 一張圖磚最多用到 4 張路網圖片，等它們都有結果了才重畫，
+        // 不然每到一張就重畫一次，同一張圖磚要畫 5 次
         const count = roads ? getRoadImages(tile).length : 0
         if (roads && count < tile.roadParts.length) {
           tile.roadParts.forEach(({ key }) => roadKeys.push({ key, distance }))
         }
-        const isOld = tile.version !== version || tile.roadCount < count
+        const isOld =
+          tile.version !== version ||
+          (tile.roadCount < count && hasAllRoadImages(tile))
         if (!tile.mesh || isOld) {
           needs.push({ tile, distance })
         }
@@ -543,6 +634,14 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
         .forEach(removeTile)
     }
 
+    // 還沒畫的圖磚只記了位置，很久沒用到的也忘掉，要用的時候會再算
+    const allNames = Object.keys(tiles)
+    if (allNames.length > MAX_NAMES) {
+      allNames
+        .filter((name) => !tiles[name].mesh && tiles[name].time < now - 5000)
+        .forEach((name) => delete tiles[name])
+    }
+
     return {
       wanted: [...new Set(needs.map(({ tile }) => tile.dataKey))],
       isBusy: isBusy,
@@ -556,6 +655,7 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
     update,
     remove() {
       Object.keys(tiles).forEach(removeTile)
+      freeCanvases.length = 0
     },
   }
 }

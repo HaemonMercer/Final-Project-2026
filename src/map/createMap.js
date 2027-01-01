@@ -35,7 +35,11 @@ function getGoalTilt(width) {
 // box：放地圖的 div；裡面要有 .map-box（地圖在畫面上的範圍）和 .map-labels（文字）
 export function createMap(box) {
   // ===== 1. 準備畫布、場景、相機 =====
-  const renderer = new THREE.WebGLRenderer({ antialias: true })
+  // powerPreference：有兩張顯示卡的筆電，請瀏覽器用比較快的那一張
+  const renderer = new THREE.WebGLRenderer({
+    antialias: true,
+    powerPreference: 'high-performance',
+  })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
   renderer.shadowMap.enabled = true
   box.prepend(renderer.domElement)
@@ -96,6 +100,14 @@ export function createMap(box) {
   // 上次用滾輪換海報的時間
   let lastTurnTime = 0
 
+  // 上次找「滑鼠指著什麼」的時間；拖曳的時候只要找一次
+  let lastPointTime = 0
+  let isDragPointed = false
+
+  // 上次告訴 React 的畫面（寬度、方向、傾斜）和時間
+  let sentView = null
+  let lastViewTime = 0
+
   // 使用者有沒有自己移動地圖，以及上次告訴 React 的時間
   let isMoved = false
   let lastMoveTime = 0
@@ -105,6 +117,10 @@ export function createMap(box) {
 
   // 每個看得到的文字在畫面上的範圍，用來判斷滑鼠有沒有指著它
   let labelRects = []
+
+  // 每個文字的資料和量過的大小（看 getLabelInfo）
+  // React 換了文字的內容，或是畫面大小改變時，要全部重新讀
+  let labelInfos = new WeakMap()
 
   // 地圖中間那一塊的寬度（px），以及畫布的大小
   const size = { width: 1, height: 1, box: 1 }
@@ -229,6 +245,7 @@ export function createMap(box) {
     controls.enabled = true
     zoomPlace = null
     downPoint = event.isPrimary ? getMouse(event) : null
+    isDragPointed = false
   }
 
   function handlePointerMove(event) {
@@ -280,8 +297,18 @@ export function createMap(box) {
     needsDraw = true
   }
 
+  // 顯示卡的記憶體不夠，或是驅動程式出問題時，瀏覽器會把 3D 畫面收走，畫布變成一片空白
+  // 這時告訴 React，讓它重新做一張地圖
+  function handleLost(event) {
+    event.preventDefault()
+    if (!isRemoved) {
+      handlers.onLost?.(getView())
+    }
+  }
+
   // capture：比 MapControls 早一點執行
   const canvas = renderer.domElement
+  canvas.addEventListener('webglcontextlost', handleLost)
   canvas.addEventListener('pointerdown', handlePointerDown, { capture: true })
   canvas.addEventListener('pointermove', handlePointerMove)
   canvas.addEventListener('pointerleave', handlePointerLeave)
@@ -303,6 +330,9 @@ export function createMap(box) {
     if (rect.width === 0 || rect.height === 0) {
       return
     }
+
+    // 畫面大小改變，文字的大小可能也會變（例如手機的版面），要重新量
+    labelInfos = new WeakMap()
 
     const isFirst = size.width === 1
     size.width = rect.width
@@ -475,29 +505,75 @@ export function createMap(box) {
   const labelBox = box.querySelector('.map-labels')
   const labelPoint = new THREE.Vector3()
 
+  // 讀出一個文字的資料。讀網頁上的東西比讀一般的變數慢很多，
+  // 幾百個文字每個畫面都讀一次會卡，所以讀過就記在 labelInfos
+  function getLabelInfo(label) {
+    let info = labelInfos.get(label)
+    if (!info) {
+      const { x, y, county, ground, city, venue, model, crowded } =
+        label.dataset
+      const { visibility } = label.style
+      info = {
+        label: label,
+        x: Number(x),
+        y: Number(y),
+        county: county,
+        meters: Number(ground ?? 0),
+        city: city,
+        venue: venue,
+        isAlways: label.classList.contains('always'),
+        item: venue ? models.itemsById.get(venue) : undefined,
+        // 目前寫在網頁上的樣子：有沒有模型、數量是不是被隱藏、看不看得到
+        // （這三個是之前這裡自己寫上去的，React 不會改）
+        model: model ?? null,
+        crowded: crowded ?? null,
+        isHidden: visibility === '' ? null : visibility === 'hidden',
+        // 量大小時的樣子，以及量到的大小；還沒量過是 null
+        look: null,
+        left: 0,
+        top: 0,
+        width: 0,
+        height: 0,
+      }
+      labelInfos.set(label, info)
+    }
+    return info
+  }
+
+  function hideLabel(info) {
+    if (info.isHidden !== true) {
+      info.isHidden = true
+      info.label.style.visibility = 'hidden'
+    }
+  }
+
   function moveLabels(view) {
     const pixel = view.width / size.box
 
     // 1. 找出每個文字是哪個場館的，模型出現了沒有
-    const labels = Array.from(labelBox.children).map((label) => {
-      const { venue } = label.dataset
-      const item = venue && models.items.find((one) => one.venue.id === venue)
-      const hasModel = Boolean(item && item.isShown)
-      if (item) {
+    const labels = Array.from(labelBox.children).map(getLabelInfo)
+    labels.forEach((info) => {
+      info.hasModel = Boolean(info.item && info.item.isShown)
+      const model = info.hasModel ? 'yes' : 'no'
+      if (info.item && info.model !== model) {
         // CSS 會看這個決定要顯示名稱還是圓點
-        label.dataset.model = hasModel ? 'yes' : 'no'
+        info.model = model
+        info.label.dataset.model = model
       }
-      return { label, item, hasModel }
     })
 
     // 2. 一次量好所有文字的大小；如果量一個、移一個，瀏覽器每次都要重新排版，會很慢
-    //    第一個子元素就是文字
-    labels.forEach((one) => {
-      const text = one.label.firstElementChild
-      one.left = one.label.offsetLeft + text.offsetLeft
-      one.top = text.offsetTop
-      one.width = text.offsetWidth
-      one.height = text.offsetHeight
+    //    第一個子元素就是文字。量過的不用再量，除非樣子變了（模型出現、數量被隱藏）
+    labels.forEach((info) => {
+      const look = info.model + ' ' + info.crowded
+      if (info.look !== look) {
+        const text = info.label.firstElementChild
+        info.look = look
+        info.left = info.label.offsetLeft + text.offsetLeft
+        info.top = text.offsetTop
+        info.width = text.offsetWidth
+        info.height = text.offsetHeight
+      }
     })
 
     // 有模型的場館先放，圓點上的數量不會把模型的蓋掉
@@ -507,14 +583,23 @@ export function createMap(box) {
     const used = []
     labelRects = []
 
-    labels.forEach(({ label, item, hasModel, ...text }) => {
-      const { x, y, county, ground, city, venue } = label.dataset
-      const isAlways = label.classList.contains('always')
+    labels.forEach((info) => {
+      const { label, item, hasModel, venue, city, isAlways } = info
 
-      let height = Number(ground ?? 0) * 0.001
-      if (county) {
+      // 相機很斜的時候會看到很遠的地方，太遠的場館就不標
+      const isFar =
+        item &&
+        Math.hypot(item.place.x - view.x, item.place.y - view.y) >
+          view.width * 2
+      if (isFar) {
+        hideLabel(info)
+        return
+      }
+
+      let height = info.meters * 0.001
+      if (info.county) {
         height =
-          terrain.getLift(county, view.width) +
+          terrain.getLift(info.county, view.width) +
           height * getMountainScale(view.width)
       }
       // 模型出現時，文字在模型上面
@@ -522,23 +607,20 @@ export function createMap(box) {
         height += item.venue.top * 0.001 * item.scale + pixel * 4
       }
 
-      labelPoint.set(Number(x), height, Number(y)).project(camera)
+      labelPoint.set(info.x, height, info.y).project(camera)
       const left = ((labelPoint.x + 1) / 2) * size.width
       const top = ((1 - labelPoint.y) / 2) * size.height
 
-      // 相機很斜的時候會看到很遠的地方，太遠的場館就不標
-      const isFar =
-        item &&
-        Math.hypot(item.place.x - view.x, item.place.y - view.y) >
-          view.width * 2
-
       const isOnScreen =
-        !isFar &&
         labelPoint.z < 1 &&
         left > -50 &&
         left < size.width + 50 &&
         top > -30 &&
         top < size.height + 30
+      if (!isOnScreen) {
+        hideLabel(info)
+        return
+      }
 
       // 沒有演出的圓點如果在別的模型上面，就先不顯示，放大之後才會出現
       const isDot = item && !hasModel
@@ -549,10 +631,10 @@ export function createMap(box) {
         models.isCovered(item)
 
       const rect = {
-        left: left + text.left,
-        right: left + text.left + text.width,
-        top: top + text.top,
-        bottom: top + text.top + text.height,
+        left: left + info.left,
+        right: left + info.left + info.width,
+        top: top + info.top,
+        bottom: top + info.top + info.height,
         venueId: venue,
         city: city,
       }
@@ -572,7 +654,11 @@ export function createMap(box) {
 
       // 圓點上的數量放不下時，只隱藏數量（寫在 App.css），圓點還是要留著
       if (isDot) {
-        label.dataset.crowded = isHit ? 'yes' : 'no'
+        const crowded = isHit ? 'yes' : 'no'
+        if (info.crowded !== crowded) {
+          info.crowded = crowded
+          label.dataset.crowded = crowded
+        }
         if (isHit) {
           rect.left = left - 8
           rect.right = left + 8
@@ -580,8 +666,8 @@ export function createMap(box) {
         }
       }
 
-      if (!isOnScreen || isCovered || (isHit && !isDot)) {
-        label.style.visibility = 'hidden'
+      if (isCovered || (isHit && !isDot)) {
+        hideLabel(info)
         return
       }
 
@@ -591,7 +677,10 @@ export function createMap(box) {
       if (venue || city) {
         labelRects.push(rect)
       }
-      label.style.visibility = 'visible'
+      if (info.isHidden !== false) {
+        info.isHidden = false
+        label.style.visibility = 'visible'
+      }
       label.style.transform =
         'translate(' + left.toFixed(1) + 'px, ' + top.toFixed(1) + 'px)'
     })
@@ -660,8 +749,16 @@ export function createMap(box) {
       handlers.onMove(getView(), zoomPlace)
     }
 
-    if (isMouseMoved) {
+    // 找出滑鼠指著什麼。這要檢查很多三角形，所以最多 0.04 秒找一次；
+    // 拖曳的時候指著什麼不重要，找一次（讓海報消失）就好
+    if (
+      isMouseMoved &&
+      now - lastPointTime > 40 &&
+      !(downPoint && isDragPointed)
+    ) {
       isMouseMoved = false
+      lastPointTime = now
+      isDragPointed = Boolean(downPoint)
       const pointed = mouse && !flight ? findPointed(mouse) : null
       // 海報卡片要放在哪裡；按住拖曳的時候不顯示
       if (pointed && !downPoint) {
@@ -690,13 +787,28 @@ export function createMap(box) {
         handlers.onLabels(labels)
       }
       handlers.onError(Boolean(city?.hasError()))
-      handlers.onView({
-        width: newView.width,
+      needsDraw = isMoving
+    }
+
+    // 寬度、方向、傾斜有改變才告訴 React，而且最多 0.05 秒說一次
+    // 每說一次 React 就要把幾百個文字重新算一遍；只是移動地圖的話不用重算
+    if (now - lastViewTime > 50) {
+      const newView = {
+        width: getView().width,
         // 弧度換成角度
         angle: (controls.getAzimuthalAngle() * 180) / Math.PI,
         tilt: (controls.getPolarAngle() * 180) / Math.PI,
-      })
-      needsDraw = isMoving
+      }
+      const isChanged =
+        !sentView ||
+        Math.abs(newView.width / sentView.width - 1) > 0.002 ||
+        Math.abs(newView.angle - sentView.angle) > 0.1 ||
+        Math.abs(newView.tilt - sentView.tilt) > 0.1
+      if (isChanged) {
+        sentView = newView
+        lastViewTime = now
+        handlers.onView(newView)
+      }
     }
   }
 
@@ -734,6 +846,8 @@ export function createMap(box) {
   return {
     // React 換了文字之後，馬上把新的文字放到對的位置
     updateLabels() {
+      // React 可能換了文字的內容，資料和大小都要重新讀
+      labelInfos = new WeakMap()
       if (terrain && data) {
         moveLabels(getView())
       }
@@ -791,6 +905,8 @@ export function createMap(box) {
       controls.dispose()
       terrain?.sink(0)
       city?.remove()
+      models?.remove()
+      landmarkModels?.remove()
       renderer.dispose()
       renderer.forceContextLoss()
       canvas.remove()

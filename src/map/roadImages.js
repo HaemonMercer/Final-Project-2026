@@ -30,8 +30,8 @@ function findRoads(image) {
   // 1. 先找出每個像素有多像道路（0 到 255）
   const roads = new Uint8ClampedArray(size * size)
   for (let i = 0; i < roads.length; i++) {
-    const [r, g, b, a] = [0, 1, 2, 3].map((part) => data[i * 4 + part])
-    roads[i] = isRoadColor(r, g, b) ? a : 0
+    const isRoad = isRoadColor(data[i * 4], data[i * 4 + 1], data[i * 4 + 2])
+    roads[i] = isRoad ? data[i * 4 + 3] : 0
   }
 
   // 2. 路名的字會在路上留下洞：左右（或上下）都是路，中間就也是路
@@ -49,7 +49,9 @@ function findRoads(image) {
           value = isBetween ? 255 : 0
         }
       }
-      data.fill(255, i * 4, i * 4 + 3)
+      data[i * 4] = 255
+      data[i * 4 + 1] = 255
+      data[i * 4 + 2] = 255
       data[i * 4 + 3] = value
     }
   }
@@ -96,6 +98,11 @@ export function makeRoadImages(onLoad) {
       }
       saved[key].time = performance.now()
       return saved[key].canvas
+    },
+
+    // 這張圖片是不是有結果了：下載好，或是下載失敗
+    isDone(key) {
+      return Boolean(saved[key]) && saved[key].state !== 'loading'
     },
 
     // 寫在前面的先下載
