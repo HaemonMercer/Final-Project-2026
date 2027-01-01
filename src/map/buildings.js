@@ -1,5 +1,11 @@
 import * as THREE from 'three'
-import { areas, getTileX, getTileY, MAX_DATA_LEVEL } from './tileMath.js'
+import {
+  areas,
+  BUILDING_CELLS,
+  getTileX,
+  getTileY,
+  MAX_DATA_LEVEL,
+} from './tileMath.js'
 
 // 把 buildingData.js 算好的房子和樹變成 3D
 
@@ -147,7 +153,12 @@ function freeArray() {
   this.array = null
 }
 
-function makeMesh({ positions, normals, colors, uvs, indexes }, material) {
+// 把 buildingData.js 算好的一組面變成 3D；裡面沒有東西就回傳 null
+function makeMesh(data, material) {
+  const { positions, normals, colors, uvs, indexes } = data
+  if (indexes.length === 0) {
+    return null
+  }
   const geometry = new THREE.BufferGeometry()
   const add = (name, array, size, isPart) =>
     geometry.setAttribute(
@@ -166,12 +177,18 @@ function makeMesh({ positions, normals, colors, uvs, indexes }, material) {
   mesh.receiveShadow = true
   // 比場館的紅圈晚一點畫，房子才會蓋住紅圈（看 venueModels.js）
   mesh.renderOrder = 2
+  // 房子從大排到小，marks 是每一種大小排到哪裡；離得遠時只畫前面那一段（看 city.js）
+  mesh.userData.marks = data.marks
   return mesh
 }
 
 // 同一種形狀用 InstancedMesh，幾百棵樹也只要畫一次
+// 回傳 [樹葉, 樹幹]，沒有樹就是空的
 function makeTrees(trees, parts) {
   const count = trees.length / 4
+  if (count === 0) {
+    return []
+  }
   const crowns = new THREE.InstancedMesh(parts.crown, parts.leaf, count)
   const trunks = new THREE.InstancedMesh(parts.trunk, parts.wood, count)
   const matrix = new THREE.Matrix4()
@@ -189,13 +206,11 @@ function makeTrees(trees, parts) {
     trunks.setMatrixAt(i, matrix)
   }
 
-  const group = new THREE.Group()
-  ;[crowns, trunks].forEach((mesh) => {
-    mesh.castShadow = true
-    mesh.renderOrder = 2
-    group.add(mesh)
-  })
-  return group
+  // 樹幹很細，影子看不出來，就不算了
+  crowns.castShadow = true
+  crowns.renderOrder = 2
+  trunks.renderOrder = 2
+  return [crowns, trunks]
 }
 
 // 管理在背景蓋房子的程式
@@ -222,24 +237,55 @@ export function makeBuilder(groundData, onDone) {
     }
 
     const [level, x, y] = key.split('/').map(Number)
+    const left = getTileX(area, level, x)
+    const top = getTileY(area, level, y)
+    // 一格有多寬、多高（公里）
+    const cellWidth = (getTileX(area, level, x + 1) - left) / BUILDING_CELLS
+    const cellHeight = (getTileY(area, level, y + 1) - top) / BUILDING_CELLS
+
+    // 每一格的房子和樹是分開的 3D 物件，city.js 才能一格一格決定要畫得多仔細
+    // x、y 是這一格的中心，radius 是中心到角落的距離（公里）
     const houseGroup = new THREE.Group()
-    houseGroup.add(
-      makeMesh(result.walls, parts.wall),
-      makeMesh(result.corridors, parts.corridor),
-      makeMesh(result.roofs, parts.roof),
-    )
+    const treeGroup = new THREE.Group()
+    const cells = result.cells.map((cell, i) => {
+      const walls = makeMesh(cell.walls, parts.wall)
+      const corridors = makeMesh(cell.corridors, parts.corridor)
+      const roofs = makeMesh(cell.roofs, parts.roof)
+      const houses = [walls, corridors, roofs].filter((mesh) => mesh)
+      const trees = makeTrees(cell.trees, parts)
+      houseGroup.add(...houses)
+      treeGroup.add(...trees)
+
+      // 屋頂的四周都有牆，牆的影子已經包含屋頂的影子，所以屋頂不用再算一次
+      if (roofs) {
+        roofs.castShadow = false
+      }
+
+      return {
+        x: left + ((i % BUILDING_CELLS) + 0.5) * cellWidth,
+        y: top + (Math.floor(i / BUILDING_CELLS) + 0.5) * cellHeight,
+        radius: Math.hypot(cellWidth, cellHeight) / 2,
+        houses: houses,
+        trees: trees,
+        // 會照出影子的只有牆和樹葉
+        casters: [walls, corridors, trees[0]].filter((mesh) => mesh),
+      }
+    })
+
+    // 橋會跨過很多格，所以整張圖磚放在一起
     const roadGroup = new THREE.Group()
-    roadGroup.add(
+    const roads = [
       makeMesh(result.decks, parts.deck),
       makeMesh(result.sides, parts.roof),
-    )
-    const treeGroup = makeTrees(result.trees, parts)
+    ].filter((mesh) => mesh)
+    roadGroup.add(...roads)
+
     const group = new THREE.Group()
     group.add(houseGroup, roadGroup, treeGroup)
-    group.position.set(getTileX(area, level, x), 0, getTileY(area, level, y))
+    group.position.set(left, 0, top)
     group.scale.setScalar(0.001) // 公尺換成公里
 
-    onDone(key, { group, houseGroup, roadGroup, treeGroup })
+    onDone(key, { group, houseGroup, roadGroup, treeGroup, cells })
   }
 
   return {

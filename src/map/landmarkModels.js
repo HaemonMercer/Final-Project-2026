@@ -3,12 +3,10 @@ import landmarks from '../data/allLandmarks.js'
 import { getVenuePlace, VENUE_WIDTH } from '../places.js'
 import { loadModel, removeModel } from './loadModel.js'
 import { getMountainScale } from './terrain.js'
+import { FAR } from './viewLayers.js'
 
 // 畫面比這個寬度小（公里），才顯示景點的模型
 const SHOW_WIDTH = VENUE_WIDTH * 1.3
-
-// 畫面比這個寬度小，才下載最精細的模型
-const DETAIL_WIDTH = 2.5
 
 // 模型這麼久（毫秒）沒用到，就從記憶體拿掉，要用的時候再下載
 const KEEP_TIME = 20000
@@ -92,15 +90,22 @@ export function makeLandmarkModels(terrain, onLoad) {
   }
 
   // 每次畫之前更新；view：現在的畫面，data：VenueMap 傳來的狀態
-  function update(view, data) {
+  // viewLayers：查某個地方在近、中、遠哪一層的工具（viewLayers.js）
+  function update(view, data, viewLayers) {
     const { width } = view
     const now = performance.now()
 
     items.forEach((item) => {
       const { landmark, place, root } = item
       const distance = Math.hypot(place.x - view.x, place.y - view.y)
+      const radius = landmark.radius / 1000
+      // 遠的那一層不畫
+      const layer = viewLayers.getLayer(place.x, place.y, radius)
       root.visible =
-        data.layers.models && width < SHOW_WIDTH && distance < width + 1.5
+        data.layers.models &&
+        width < SHOW_WIDTH &&
+        distance < width + 1.5 &&
+        layer !== FAR
       if (!root.visible) {
         unloadOld(item, now)
         return
@@ -114,8 +119,12 @@ export function makeLandmarkModels(terrain, onLoad) {
         place.y,
       )
 
-      // 離中間很近的才用精細的模型
-      const isDetail = width < DETAIL_WIDTH && distance < width
+      // 相機看不看得到這個模型；範圍要包含模型的高度和影子，再多算一點，
+      // 模型在進到畫面之前就可以先下載
+      const reach = radius + landmark.top * 0.001 + 0.05
+      const isSeen = viewLayers.isSeen(place.x, place.y, reach)
+      // 離相機夠近、看得到的，才用精細的模型
+      const isDetail = isSeen && viewLayers.isDetailed(place.x, place.y, radius)
       load(item, 'small', landmark.model3dSmall)
       if (isDetail) {
         load(item, 'detail', landmark.model3d)
@@ -126,11 +135,12 @@ export function makeLandmarkModels(terrain, onLoad) {
         item.detailTime = now
       }
       unloadOld(item, now)
+      // 相機看不到的模型不用畫，也不用算它的影子
       if (item.detail) {
-        item.detail.visible = useDetail
+        item.detail.visible = useDetail && isSeen
       }
       if (item.small) {
-        item.small.visible = !useDetail
+        item.small.visible = !useDetail && isSeen
       }
     })
   }

@@ -9,6 +9,7 @@ import { makeCircle, makeFrames, makeGrid } from './overlays.js'
 import { addLights, addReflection, FAR_COLOR, makeSky } from './sky.js'
 import { getMountainScale, makeTerrain } from './terrain.js'
 import { makeVenueModels } from './venueModels.js'
+import { makeViewLayers } from './viewLayers.js'
 
 // 畫面的寬度最多等於幾公里，也就是可以縮到多小
 const MAX_WIDTH = 640
@@ -85,6 +86,9 @@ export function createMap(box) {
 
   // 上次交給 React 的地名和路名
   let labels = null
+
+  // 分層渲染：查地圖上的某個地方離相機是近、中還是遠（看 viewLayers.js）
+  const viewLayers = makeViewLayers()
 
   // 正在飛去哪裡，沒有在飛就是 null
   let flight = null
@@ -480,11 +484,14 @@ export function createMap(box) {
     grid.visible = data.layers.lines && !data.nearby && view.width > 20
     frames.visible = !data.countyName && view.width > 60
 
+    // 先記下相機現在的位置，房子和模型才知道自己在近、中、遠哪一層
+    viewLayers.update(camera, controls.target, view.width)
+
     if (terrain) {
       isMoving = terrain.update(view.width, data, speed) || isMoving
-      isMoving =
-        models.update(view, view.width / size.box, data, speed) || isMoving
-      landmarkModels.update(view, data)
+      const pixel = view.width / size.box
+      isMoving = models.update(view, pixel, data, speed, viewLayers) || isMoving
+      landmarkModels.update(view, data, viewLayers)
       circle.update(
         data.nearby,
         data.nearby ? models.getGround(data.nearby.venue, view.width) : 0,
@@ -492,7 +499,7 @@ export function createMap(box) {
     }
 
     if (city) {
-      isMoving = city.update(camera, view, data, speed) || isMoving
+      isMoving = city.update(camera, view, data, speed, viewLayers) || isMoving
     }
 
     return isMoving

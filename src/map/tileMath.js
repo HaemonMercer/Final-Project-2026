@@ -6,6 +6,11 @@ import counties from '../data/counties.json'
 // 資料最細只到第 14 級，一張大約 2.2 公里寬
 export const MAX_DATA_LEVEL = 14
 
+// 一張圖磚的房子和樹再切成 2 × 2 格，每一格分開畫（大約 1.1 公里寬）
+// 相機看不到的那幾格就不用畫，離得遠的那幾格可以畫得簡單一點（看 viewLayers.js）
+// 不能切太細：每多一格，顯示卡就要多畫幾次，切成 4 × 4 格反而比較慢
+export const BUILDING_CELLS = 2
+
 // 圖磚的編號換成經緯度，x、y 可以有小數
 export function toLng(level, x) {
   return (x / 2 ** level) * 360 - 180

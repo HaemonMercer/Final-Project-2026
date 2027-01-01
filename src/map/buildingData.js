@@ -5,7 +5,13 @@ import venues from '../data/venues.js'
 import { getVenuePlace } from '../places.js'
 import { findBridges } from './bridgeData.js'
 import { getRoad, getRoadWidth, isRail, isTunnel } from './roads.js'
-import { getTileX, getTileY, MAX_DATA_LEVEL } from './tileMath.js'
+import {
+  BUILDING_CELLS,
+  getTileX,
+  getTileY,
+  MAX_DATA_LEVEL,
+} from './tileMath.js'
+import { HOUSE_LEVELS } from './viewLayers.js'
 
 // 算出一張圖磚裡的立體房子和樹，單位是公尺，(0, 0) 是圖磚的左上角
 // 計算很多，所以在背景執行（buildingWorker.js），畫面才不會停頓
@@ -54,6 +60,8 @@ function makeCollector() {
   const colors = []
   const uvs = []
   const indexes = []
+  // 每蓋完一種大小的房子，就記下 indexes 用到哪裡（看 mark）
+  const marks = []
 
   return {
     // 目前有幾個角
@@ -70,6 +78,12 @@ function makeCollector() {
       indexes.push(a, b, c)
     },
 
+    // 房子是從大到小蓋的：每蓋完一種大小，就記下現在放到哪裡
+    // 離得遠的時候只畫前面那一段，後面比較小的房子就不用畫
+    mark() {
+      marks.push(indexes.length)
+    },
+
     // 變成顯示卡看得懂的格式；顏色和方向不用很精細，1 個 byte 就好
     finish() {
       return {
@@ -78,6 +92,7 @@ function makeCollector() {
         colors: new Uint8Array(colors),
         uvs: new Float32Array(uvs),
         indexes: new Uint32Array(indexes),
+        marks: marks,
       }
     },
   }
@@ -125,7 +140,8 @@ function isInside(points, x, y) {
 // data：第 14 級的圖磚資料，x、y：圖磚的編號，area：台灣、金門或馬祖
 // ground：查高度的工具
 // blocks：這張和旁邊 8 張圖磚的道路，用來算高架橋（看 bridgeData.js）
-// 回傳 { walls, corridors, roofs, decks, sides, trees }，由 buildings.js 變成 3D
+// 回傳 { cells, decks, sides }，由 buildings.js 變成 3D
+// cells 是切成的每一格，各有自己的 { walls, corridors, roofs, trees }
 export function findBuildings(data, area, x, y, ground, blocks) {
   const left = getTileX(area, MAX_DATA_LEVEL, x)
   const top = getTileY(area, MAX_DATA_LEVEL, y)
@@ -228,10 +244,34 @@ export function findBuildings(data, area, x, y, ground, blocks) {
     )
     .filter(({ points }) => points.length > 2 && getArea(points) > 0)
 
-  const walls = makeCollector()
-  // 有走廊的牆，貼的圖不一樣，所以分開放
-  const corridors = makeCollector()
-  const roofs = makeCollector()
+  // 每一格有自己的牆、屋頂和樹，從左到右、從上到下排
+  // corridors 是有走廊的牆，貼的圖不一樣，所以分開放
+  // 每棵樹 4 個數字：x、高度、z、大小
+  const cells = []
+  for (let i = 0; i < BUILDING_CELLS * BUILDING_CELLS; i++) {
+    cells.push({
+      walls: makeCollector(),
+      corridors: makeCollector(),
+      roofs: makeCollector(),
+      trees: [],
+    })
+  }
+
+  // 某個位置（公尺）在哪一格
+  function findCell(px, py) {
+    const last = BUILDING_CELLS - 1
+    const column = Math.floor((px / width) * BUILDING_CELLS)
+    const row = Math.floor((py / height) * BUILDING_CELLS)
+    return cells[
+      Math.min(Math.max(row, 0), last) * BUILDING_CELLS +
+        Math.min(Math.max(column, 0), last)
+    ]
+  }
+
+  // 現在正在蓋的那一格的牆和屋頂，addBuilding 一開始會換
+  let walls = cells[0].walls
+  let corridors = cells[0].corridors
+  let roofs = cells[0].roofs
   const color = new Color()
 
   // 加一面直直的牆，從 a 到 b；u1、u2、v 是貼圖的位置，都是 0 就沒有窗戶
@@ -317,8 +357,8 @@ export function findBuildings(data, area, x, y, ground, blocks) {
   }
 
   // 蓋一棟房子；outline 是外圍，holes 是中間的洞（天井）
-  // campus：在哪個學校裡，不是校舍就是 undefined
-  function addBuilding(
+  // campus：在哪個學校裡，不是校舍就是 undefined；cell：放在哪一格
+  function addBuilding({
     outline,
     holes,
     bottom,
@@ -326,7 +366,12 @@ export function findBuildings(data, area, x, y, ground, blocks) {
     number,
     isLow,
     campus,
-  ) {
+    cell,
+  }) {
+    walls = cell.walls
+    corridors = cell.corridors
+    roofs = cell.roofs
+
     const schoolColor = campus?.hasCorridor
       ? campus.color
       : Math.floor(getRandom(number) * SCHOOL_WALLS.length)
@@ -392,6 +437,8 @@ export function findBuildings(data, area, x, y, ground, blocks) {
     .filter((points) => points.length > 2 && getArea(points) > 0)
 
   // ===== 1. 地圖上有畫出形狀的房子 =====
+  // 先全部找出來放在 found，等一下從大的開始蓋
+  const found = []
   let number = x * 7 + y * 13
   ;(data.building ?? []).forEach((item) => {
     // 一筆資料裡可能有很多棟：外圍是正的方向，跟在後面反方向的是它的洞
@@ -467,19 +514,35 @@ export function findBuildings(data, area, x, y, ground, blocks) {
         }
       }
       const meters = getMeters(centerX, centerY)
-      // 沒有懸空的房子要多往下蓋一點，斜坡上才不會露出縫隙
-      const bottom = meters + (item.render_min_height || -4)
-      addBuilding(
-        outline,
-        holes,
-        bottom,
-        meters + tall,
-        number,
-        tall < 16,
-        campus,
-      )
+      found.push({
+        outline: outline,
+        holes: holes,
+        // 沒有懸空的房子要多往下蓋一點，斜坡上才不會露出縫隙
+        bottom: meters + (item.render_min_height || -4),
+        roofHeight: meters + tall,
+        number: number,
+        isLow: tall < 16,
+        campus: campus,
+        cell: findCell(centerX, centerY),
+        // 看起來多大：佔地的面積；又高又瘦的大樓遠遠的也看得到，所以也算大
+        size: Math.max(size, (tall * tall) / 2),
+      })
     })
   })
+
+  // 從大的開始蓋：每蓋完一種大小，就在每一格做記號（看 viewLayers.js 的 HOUSE_LEVELS）
+  let rest = found
+  HOUSE_LEVELS.forEach((level) => {
+    rest.filter((house) => house.size >= level.size).forEach(addBuilding)
+    rest = rest.filter((house) => house.size < level.size)
+    cells.forEach((cell) => {
+      cell.walls.mark()
+      cell.corridors.mark()
+      cell.roofs.mark()
+    })
+  })
+  // 剩下最小的房子，只有近的那一層才畫
+  rest.forEach(addBuilding)
   maskPen.fill(maskPath)
   const maskData = maskPen.getImageData(0, 0, MASK_SIZE, MASK_SIZE).data
   const hasHouse = (px, py) => {
@@ -657,13 +720,21 @@ export function findBuildings(data, area, x, y, ground, blocks) {
     const outline = getArea(corners) > 0 ? corners : corners.reverse()
     const meters = getMeters(cx, cy)
     const tall = 7 + Math.floor(getRandom(number + 0.4) * 3) * 3.3
-    addBuilding(outline, [], meters - 4, meters + tall, number, true)
+    addBuilding({
+      outline: outline,
+      holes: [],
+      bottom: meters - 4,
+      roofHeight: meters + tall,
+      number: number,
+      isLow: true,
+      cell: findCell(cx, cy),
+    })
     houses += 1
   })
 
   // ===== 3. 公園和樹林裡種樹 =====
-  // 每棵樹 4 個數字：x、高度、z、大小
-  const trees = []
+  // 整張圖磚已經種了幾棵
+  let treeCount = 0
   const parks = (data.landcover ?? []).filter(
     (item) => item.class === 'wood' || item.class === 'grass',
   )
@@ -699,7 +770,7 @@ export function findBuildings(data, area, x, y, ground, blocks) {
       }
 
       const count = (boxWidth * boxHeight) / space
-      for (let i = 0; i < count && trees.length < MAX_TREES * 4; i++) {
+      for (let i = 0; i < count && treeCount < MAX_TREES; i++) {
         const seed = parkNumber * 31 + lineNumber * 7 + i
         const px = boxLeft + getRandom(seed) * boxWidth
         const py = boxTop + getRandom(seed * 1.7 + 0.3) * boxHeight
@@ -714,7 +785,9 @@ export function findBuildings(data, area, x, y, ground, blocks) {
           // 太高的山上很冷，長不出樹
           const meters = getMeters(px, py)
           if (meters < 3500) {
-            trees.push(px, meters, py, 0.7 + getRandom(i) * 0.7)
+            const size = 0.7 + getRandom(i) * 0.7
+            findCell(px, py).trees.push(px, meters, py, size)
+            treeCount += 1
           }
         }
       }
@@ -746,10 +819,12 @@ export function findBuildings(data, area, x, y, ground, blocks) {
   )
 
   return {
-    walls: walls.finish(),
-    corridors: corridors.finish(),
-    roofs: roofs.finish(),
+    cells: cells.map((cell) => ({
+      walls: cell.walls.finish(),
+      corridors: cell.corridors.finish(),
+      roofs: cell.roofs.finish(),
+      trees: new Float32Array(cell.trees),
+    })),
     ...bridges,
-    trees: new Float32Array(trees),
   }
 }

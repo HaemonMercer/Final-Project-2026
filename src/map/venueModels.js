@@ -9,9 +9,6 @@ import { getMountainScale } from './terrain.js'
 // 同時最多出現幾個模型
 const MAX_MODELS = 60
 
-// 畫面比這個寬度小（公里），才下載最精細的模型
-const DETAIL_WIDTH = 2.5
-
 // 畫面比這個寬度小（公里），才看得清楚模型旁邊的馬路，這時模型的地板才需要讓開馬路
 const ROAD_WIDTH = 1.5
 
@@ -182,7 +179,8 @@ export function makeVenueModels(terrain, onLoad) {
   // 決定要顯示哪些模型、放在哪裡、多大
   // view：現在的畫面 { x, y, width }，pixel：畫面上 1px 等於幾公里
   // data：VenueMap 傳來的狀態，speed：動畫一次前進多少
-  function update(view, pixel, data, speed) {
+  // viewLayers：查某個地方在近、中、遠哪一層的工具（viewLayers.js）
+  function update(view, pixel, data, speed, viewLayers) {
     const { width } = view
     const now = performance.now()
     let isMoving = false
@@ -263,10 +261,15 @@ export function makeVenueModels(terrain, onLoad) {
       root.scale.setScalar(item.scale * item.appear * 0.001)
       root.position.set(place.x, getGround(venue, width), place.y)
 
-      // 放大到街道，而且離中間很近的場館，才用精細的模型
+      // 相機看不看得到這個模型；範圍要包含模型的高度和影子，再多算一點，
+      // 模型在進到畫面之前就可以先下載
       const distance = Math.hypot(place.x - view.x, place.y - view.y)
+      const reach = item.realRadius + venue.top * 0.001 * item.scale + 0.05
+      const isSeen = viewLayers.isSeen(place.x, place.y, reach)
+      // 選到的場館，還有離相機夠近、看得到的場館，才用精細的模型
       const isDetail =
-        venue.id === data.venueId || (width < DETAIL_WIDTH && distance < width)
+        venue.id === data.venueId ||
+        (isSeen && viewLayers.isDetailed(place.x, place.y, item.realRadius))
       load(item, 'small', venue.model3dSmall)
       if (isDetail) {
         load(item, 'detail', venue.model3d)
@@ -281,11 +284,12 @@ export function makeVenueModels(terrain, onLoad) {
         item.detailTime = now
       }
       unloadOld(item, now)
+      // 相機看不到的模型不用畫，也不用算它的影子
       if (item.detail) {
-        item.detail.visible = Boolean(useDetail)
+        item.detail.visible = Boolean(useDetail) && isSeen
       }
       if (item.small) {
-        item.small.visible = !useDetail
+        item.small.visible = !useDetail && isSeen
       }
       item.ring.visible = data.venueId
         ? venue.id === data.venueId
