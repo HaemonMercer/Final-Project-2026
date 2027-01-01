@@ -83,7 +83,9 @@ export async function makeRoadMask(venue) {
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
-  const pen = canvas.getContext('2d')
+  // willReadFrequently：等一下要把整張圖讀回來（getImageData），
+  // 先說好的話，瀏覽器就不會把圖放到顯示卡，讀回來才不會讓畫面停住
+  const pen = canvas.getContext('2d', { willReadFrequently: true })
   pen.fillStyle = '#000'
   pen.fillRect(0, 0, size, size)
   pen.strokeStyle = '#fff'

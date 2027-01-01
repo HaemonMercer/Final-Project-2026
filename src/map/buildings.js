@@ -154,6 +154,7 @@ function freeArray() {
 }
 
 // 把 buildingData.js 算好的一組面變成 3D；裡面沒有東西就回傳 null
+// 房子有 marks（每一段排到哪裡），橋沒有
 function makeMesh(data, material) {
   const { positions, normals, colors, uvs, indexes } = data
   if (indexes.length === 0) {
@@ -172,14 +173,56 @@ function makeMesh(data, material) {
   add('uv', uvs, 2)
   geometry.setIndex(new THREE.BufferAttribute(indexes, 1).onUpload(freeArray))
 
-  const mesh = new THREE.Mesh(geometry, material)
+  // 房子的材質放在 [] 裡，three.js 才會照 geometry.groups 一段一段畫（看 showParts）
+  // 一開始沒有 groups，所以什麼都不畫，等 city.js 決定要畫哪幾段
+  const isHouse = data.marks.length > 0
+  const mesh = new THREE.Mesh(geometry, isHouse ? [material] : material)
   mesh.castShadow = true
   mesh.receiveShadow = true
   // 比場館的紅圈晚一點畫，房子才會蓋住紅圈（看 venueModels.js）
   mesh.renderOrder = 2
-  // 房子從大排到小，marks 是每一種大小排到哪裡；離得遠時只畫前面那一段（看 city.js）
   mesh.userData.marks = data.marks
   return mesh
+}
+
+// 兩段要畫的房子中間，隔著這麼多以內不用畫的（3 個數字是一個三角形），就一起畫
+// 多畫兩萬個三角形，比多畫一次還快
+const MAX_EXTRA = 60000
+
+// 決定一張圖磚的房子要畫哪幾段
+// counts[i]：第 i 格要畫幾種大小的房子，0 是不畫，數字越大連越小的房子也畫
+// 房子排的順序是：最大的第 0 格、第 1 格…，再來是第二大的第 0 格…（看 buildingData.js）
+export function showParts(mesh, counts) {
+  const { marks } = mesh.userData
+  const { geometry } = mesh
+  geometry.clearGroups()
+
+  // 要畫的段落盡量合成一次畫：這台電腦畫得慢不是因為三角形多，而是畫的次數多
+  // start、end 是現在這一次從哪裡畫到哪裡，-1 代表還沒開始
+  let start = -1
+  let end = 0
+  marks.forEach((mark, i) => {
+    const from = i === 0 ? 0 : marks[i - 1]
+    const size = Math.floor(i / counts.length)
+    const isShown = size < counts[i % counts.length]
+    // 不用畫的、裡面沒有房子的段落都跳過
+    if (!isShown || mark === from) {
+      return
+    }
+    // 和上一段中間隔著不用畫的房子：隔得不多就順便一起畫，隔很多才分成兩次
+    if (start !== -1 && from - end > MAX_EXTRA) {
+      geometry.addGroup(start, end - start, 0)
+      start = -1
+    }
+    if (start === -1) {
+      start = from
+    }
+    end = mark
+  })
+  if (start !== -1) {
+    geometry.addGroup(start, end - start, 0)
+  }
+  mesh.visible = geometry.groups.length > 0
 }
 
 // 同一種形狀用 InstancedMesh，幾百棵樹也只要畫一次
@@ -243,32 +286,30 @@ export function makeBuilder(groundData, onDone) {
     const cellWidth = (getTileX(area, level, x + 1) - left) / BUILDING_CELLS
     const cellHeight = (getTileY(area, level, y + 1) - top) / BUILDING_CELLS
 
-    // 每一格的房子和樹是分開的 3D 物件，city.js 才能一格一格決定要畫得多仔細
-    // x、y 是這一格的中心，radius 是中心到角落的距離（公里）
+    // 整張圖磚的牆、走廊、屋頂各是一個 3D 物件，city.js 用 showParts 決定要畫哪幾段
+    // （曾經每一格各做一個，結果顯示卡要畫的次數變成 4 倍，反而比較慢）
+    const walls = makeMesh(result.walls, parts.wall)
+    const corridors = makeMesh(result.corridors, parts.corridor)
+    const roofs = makeMesh(result.roofs, parts.roof)
+    const houses = [walls, corridors, roofs].filter((mesh) => mesh)
     const houseGroup = new THREE.Group()
+    houseGroup.add(...houses)
+
+    // 屋頂的四周都有牆，牆的影子已經包含屋頂的影子，所以屋頂不用再算一次
+    if (roofs) {
+      roofs.castShadow = false
+    }
+
+    // 每一格的樹是分開的；x、y 是這一格的中心，radius 是中心到角落的距離（公里）
     const treeGroup = new THREE.Group()
-    const cells = result.cells.map((cell, i) => {
-      const walls = makeMesh(cell.walls, parts.wall)
-      const corridors = makeMesh(cell.corridors, parts.corridor)
-      const roofs = makeMesh(cell.roofs, parts.roof)
-      const houses = [walls, corridors, roofs].filter((mesh) => mesh)
-      const trees = makeTrees(cell.trees, parts)
-      houseGroup.add(...houses)
+    const cells = result.trees.map((list, i) => {
+      const trees = makeTrees(list, parts)
       treeGroup.add(...trees)
-
-      // 屋頂的四周都有牆，牆的影子已經包含屋頂的影子，所以屋頂不用再算一次
-      if (roofs) {
-        roofs.castShadow = false
-      }
-
       return {
         x: left + ((i % BUILDING_CELLS) + 0.5) * cellWidth,
         y: top + (Math.floor(i / BUILDING_CELLS) + 0.5) * cellHeight,
         radius: Math.hypot(cellWidth, cellHeight) / 2,
-        houses: houses,
         trees: trees,
-        // 會照出影子的只有牆和樹葉
-        casters: [walls, corridors, trees[0]].filter((mesh) => mesh),
       }
     })
 
@@ -285,7 +326,12 @@ export function makeBuilder(groundData, onDone) {
     group.position.set(left, 0, top)
     group.scale.setScalar(0.001) // 公尺換成公里
 
-    onDone(key, { group, houseGroup, roadGroup, treeGroup, cells })
+    // casters：會照出影子的房子，只有牆
+    const casters = [walls, corridors].filter((mesh) => mesh)
+    onDone(key, {
+      ...{ group, houseGroup, roadGroup, treeGroup },
+      ...{ cells, houses, casters },
+    })
   }
 
   return {

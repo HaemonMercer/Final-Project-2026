@@ -63,17 +63,11 @@ self.onmessage = async (event) => {
     const result = findBuildings(data, area, x, y, ground, blocks)
 
     // 第二個參數：直接把資料交出去，不用複製一份
-    // 每一格的牆、屋頂，還有橋面，裡面都是好幾個陣列；marks 只是幾個數字，不用交
-    const { cells, decks, sides } = result
-    const parts = [
-      ...cells.flatMap((cell) => [cell.walls, cell.corridors, cell.roofs]),
-      decks,
-      sides,
-    ]
-    const arrays = parts
+    // 牆、屋頂和橋面，裡面都是好幾個陣列；marks 只是幾個數字，不用交
+    const { walls, corridors, roofs, trees, decks, sides } = result
+    const arrays = [walls, corridors, roofs, decks, sides]
       .flatMap(Object.values)
       .filter((value) => ArrayBuffer.isView(value))
-    const trees = cells.map((cell) => cell.trees)
     self.postMessage(
       { key, result },
       [...arrays, ...trees].map((array) => array.buffer),

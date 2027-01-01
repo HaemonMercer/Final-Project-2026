@@ -83,8 +83,9 @@ export function makeViewLayers() {
     },
 
     // 相機看不看得到這個地方
-    isSeen(x, y, radius) {
-      sphere.center.set(x, floor, y)
+    // height：那裡的地面有多高（公里），沒有給就當成和畫面中間一樣高
+    isSeen(x, y, radius, height = floor) {
+      sphere.center.set(x, height, y)
       sphere.radius = radius
       return frustum.intersectsSphere(sphere)
     },

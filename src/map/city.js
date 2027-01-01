@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { limit, VENUE_WIDTH } from '../places.js'
-import { makeBuilder, removeBuildings } from './buildings.js'
+import { makeBuilder, removeBuildings, showParts } from './buildings.js'
 import { makeGround } from './ground.js'
 import { makeGroundTiles } from './groundTiles.js'
 import { getLabels } from './labels.js'
@@ -37,7 +37,12 @@ export function makeCity(groundData, terrain, maxAnisotropy, onLoad) {
   // 蓋好的房子，名稱是圖磚的編號，例如 '14/13721/7014'
   const blocks = {}
   const builder = makeBuilder(groundData, (key, block) => {
-    blocks[key] = { ...block, grow: 0, time: performance.now() }
+    // shown：現在畫的是哪幾段房子（看 update），還沒決定就是空的
+    blocks[key] = { ...block, grow: 0, time: performance.now(), shown: '' }
+    // 每一格的地面有多高（公里），用來判斷相機看不看得到這一格
+    block.cells.forEach((cell) => {
+      cell.height = ground.getMeters(cell.x, cell.y) * 0.001
+    })
     group.add(block.group)
     onLoad()
   })
@@ -126,37 +131,46 @@ export function makeCity(groundData, terrain, maxAnisotropy, onLoad) {
       block.treeGroup.visible = data.layers.parks
 
       // 一格一格看在哪一層，決定畫得多仔細
+      // counts：每一格要畫幾種大小的房子，0 是不畫（看 buildings.js 的 showParts）
       let hasNear = false
-      block.cells.forEach((cell) => {
-        const layer = viewLayers.getLayer(cell.x, cell.y, cell.radius)
-        // 離得遠時影子很小，不用算；相機看不到的那幾格也不用算
-        // 範圍多算 100 公尺，畫面外面的高樓照進來的影子才不會不見
-        const hasShadow =
-          layer === NEAR && viewLayers.isSeen(cell.x, cell.y, cell.radius + 0.1)
-        hasNear = hasNear || hasShadow
+      const counts = block.cells.map((cell) => {
+        const { x, y, radius, height } = cell
+        const layer = viewLayers.getLayer(x, y, radius)
+        // 相機看不到的那幾格不用畫
+        // 範圍多算 150 公尺，畫面外面的高樓照進來的影子才不會不見
+        const isSeen =
+          layer !== FAR && viewLayers.isSeen(x, y, radius + 0.15, height)
+        const isNear = isSeen && layer === NEAR
+        hasNear = hasNear || isNear
 
-        // 中間那一層：離得越遠，越小的房子越不用畫
-        // level 是 HOUSE_LEVELS 的第幾個，也就是多大以上的房子才畫
-        // 房子是從大排到小的，marks 記著每一種大小排到哪裡，只畫前面那一段就好
-        const width = viewLayers.getWidth(cell.x, cell.y, cell.radius)
-        const level = HOUSE_LEVELS.findLastIndex((step) => width < step.width)
-        cell.houses.forEach((mesh) => {
-          // 近的全部畫；遠的那一層 level 是 -1，不畫
-          const count =
-            layer === NEAR ? Infinity : (mesh.userData.marks[level] ?? 0)
-          mesh.geometry.setDrawRange(0, count)
-          mesh.visible = count > 0
-        })
         // 樹很小，近的才畫
         cell.trees.forEach((mesh) => {
-          mesh.visible = layer === NEAR
+          mesh.visible = isNear
         })
-        cell.casters.forEach((mesh) => {
-          mesh.castShadow = hasShadow
-        })
+
+        if (!isSeen) {
+          return 0
+        }
+        // 近的全部畫：HOUSE_LEVELS 的每一種，再加上剩下最小的
+        if (isNear) {
+          return HOUSE_LEVELS.length + 1
+        }
+        // 中間那一層：離得越遠，越小的房子越不用畫
+        const width = viewLayers.getWidth(x, y, radius)
+        return HOUSE_LEVELS.findLastIndex((step) => width < step.width) + 1
       })
 
-      // 橋是整張圖磚一起畫的，有任何一格要算影子，橋才算影子
+      // 和上次不一樣才重新決定要畫哪幾段
+      const shown = counts.join(' ')
+      if (shown !== block.shown) {
+        block.shown = shown
+        block.houses.forEach((mesh) => showParts(mesh, counts))
+      }
+
+      // 離得遠時影子很小，不用算：有任何一格在近的那一層，房子和橋才算影子
+      block.casters.forEach((mesh) => {
+        mesh.castShadow = hasNear
+      })
       block.roadGroup.visible = data.layers.roads
       block.roadGroup.children.forEach((mesh) => {
         mesh.castShadow = hasNear

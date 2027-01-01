@@ -60,7 +60,7 @@ function makeCollector() {
   const colors = []
   const uvs = []
   const indexes = []
-  // 每蓋完一種大小的房子，就記下 indexes 用到哪裡（看 mark）
+  // 每蓋完一段房子，就記下 indexes 用到哪裡（看 mark）
   const marks = []
 
   return {
@@ -78,8 +78,8 @@ function makeCollector() {
       indexes.push(a, b, c)
     },
 
-    // 房子是從大到小蓋的：每蓋完一種大小，就記下現在放到哪裡
-    // 離得遠的時候只畫前面那一段，後面比較小的房子就不用畫
+    // 房子是一段一段蓋的：同樣大小、在同一格的是一段，每蓋完一段就記下現在放到哪裡
+    // 畫的時候可以只挑其中幾段，離得遠的小房子、看不到的那幾格就不用畫（看 city.js）
     mark() {
       marks.push(indexes.length)
     },
@@ -140,8 +140,8 @@ function isInside(points, x, y) {
 // data：第 14 級的圖磚資料，x、y：圖磚的編號，area：台灣、金門或馬祖
 // ground：查高度的工具
 // blocks：這張和旁邊 8 張圖磚的道路，用來算高架橋（看 bridgeData.js）
-// 回傳 { cells, decks, sides }，由 buildings.js 變成 3D
-// cells 是切成的每一格，各有自己的 { walls, corridors, roofs, trees }
+// 回傳 { walls, corridors, roofs, trees, decks, sides }，由 buildings.js 變成 3D
+// 整張圖磚的牆和屋頂各放在一起，裡面依照大小和格子分成很多段；trees 是每一格的樹
 export function findBuildings(data, area, x, y, ground, blocks) {
   const left = getTileX(area, MAX_DATA_LEVEL, x)
   const top = getTileY(area, MAX_DATA_LEVEL, y)
@@ -244,35 +244,30 @@ export function findBuildings(data, area, x, y, ground, blocks) {
     )
     .filter(({ points }) => points.length > 2 && getArea(points) > 0)
 
-  // 每一格有自己的牆、屋頂和樹，從左到右、從上到下排
   // corridors 是有走廊的牆，貼的圖不一樣，所以分開放
+  const walls = makeCollector()
+  const corridors = makeCollector()
+  const roofs = makeCollector()
+  const color = new Color()
+
+  // 圖磚切成幾格，從左到右、從上到下排；每一格有自己的樹
   // 每棵樹 4 個數字：x、高度、z、大小
-  const cells = []
-  for (let i = 0; i < BUILDING_CELLS * BUILDING_CELLS; i++) {
-    cells.push({
-      walls: makeCollector(),
-      corridors: makeCollector(),
-      roofs: makeCollector(),
-      trees: [],
-    })
+  const cellCount = BUILDING_CELLS * BUILDING_CELLS
+  const trees = []
+  for (let i = 0; i < cellCount; i++) {
+    trees.push([])
   }
 
-  // 某個位置（公尺）在哪一格
+  // 某個位置（公尺）在第幾格
   function findCell(px, py) {
     const last = BUILDING_CELLS - 1
     const column = Math.floor((px / width) * BUILDING_CELLS)
     const row = Math.floor((py / height) * BUILDING_CELLS)
-    return cells[
+    return (
       Math.min(Math.max(row, 0), last) * BUILDING_CELLS +
-        Math.min(Math.max(column, 0), last)
-    ]
+      Math.min(Math.max(column, 0), last)
+    )
   }
-
-  // 現在正在蓋的那一格的牆和屋頂，addBuilding 一開始會換
-  let walls = cells[0].walls
-  let corridors = cells[0].corridors
-  let roofs = cells[0].roofs
-  const color = new Color()
 
   // 加一面直直的牆，從 a 到 b；u1、u2、v 是貼圖的位置，都是 0 就沒有窗戶
   function addWall(target, a, b, low, high, u1, u2, v) {
@@ -357,21 +352,9 @@ export function findBuildings(data, area, x, y, ground, blocks) {
   }
 
   // 蓋一棟房子；outline 是外圍，holes 是中間的洞（天井）
-  // campus：在哪個學校裡，不是校舍就是 undefined；cell：放在哪一格
-  function addBuilding({
-    outline,
-    holes,
-    bottom,
-    roofHeight,
-    number,
-    isLow,
-    campus,
-    cell,
-  }) {
-    walls = cell.walls
-    corridors = cell.corridors
-    roofs = cell.roofs
-
+  // campus：在哪個學校裡，不是校舍就是 undefined
+  function addBuilding(house) {
+    const { outline, holes, bottom, roofHeight, number, isLow, campus } = house
     const schoolColor = campus?.hasCorridor
       ? campus.color
       : Math.floor(getRandom(number) * SCHOOL_WALLS.length)
@@ -437,7 +420,8 @@ export function findBuildings(data, area, x, y, ground, blocks) {
     .filter((points) => points.length > 2 && getArea(points) > 0)
 
   // ===== 1. 地圖上有畫出形狀的房子 =====
-  // 先全部找出來放在 found，等一下從大的開始蓋
+  // 先全部找出來放在 found，最後再從大的開始蓋（看第 3 段）
+  // 每一棟記著 cell（在第幾格）和 size（看起來多大）
   const found = []
   let number = x * 7 + y * 13
   ;(data.building ?? []).forEach((item) => {
@@ -530,19 +514,6 @@ export function findBuildings(data, area, x, y, ground, blocks) {
     })
   })
 
-  // 從大的開始蓋：每蓋完一種大小，就在每一格做記號（看 viewLayers.js 的 HOUSE_LEVELS）
-  let rest = found
-  HOUSE_LEVELS.forEach((level) => {
-    rest.filter((house) => house.size >= level.size).forEach(addBuilding)
-    rest = rest.filter((house) => house.size < level.size)
-    cells.forEach((cell) => {
-      cell.walls.mark()
-      cell.corridors.mark()
-      cell.roofs.mark()
-    })
-  })
-  // 剩下最小的房子，只有近的那一層才畫
-  rest.forEach(addBuilding)
   maskPen.fill(maskPath)
   const maskData = maskPen.getImageData(0, 0, MASK_SIZE, MASK_SIZE).data
   const hasHouse = (px, py) => {
@@ -720,7 +691,7 @@ export function findBuildings(data, area, x, y, ground, blocks) {
     const outline = getArea(corners) > 0 ? corners : corners.reverse()
     const meters = getMeters(cx, cy)
     const tall = 7 + Math.floor(getRandom(number + 0.4) * 3) * 3.3
-    addBuilding({
+    found.push({
       outline: outline,
       holes: [],
       bottom: meters - 4,
@@ -728,11 +699,28 @@ export function findBuildings(data, area, x, y, ground, blocks) {
       number: number,
       isLow: true,
       cell: findCell(cx, cy),
+      // 補上去的都是小房子，近的那一層才畫
+      size: 0,
     })
     houses += 1
   })
 
-  // ===== 3. 公園和樹林裡種樹 =====
+  // ===== 3. 把房子蓋出來 =====
+  // 從大的開始，同樣大小的再一格一格蓋；每蓋完一段就做記號
+  // 大小的分法看 viewLayers.js 的 HOUSE_LEVELS，最後的 0 是剩下最小的房子
+  let rest = found
+  ;[...HOUSE_LEVELS.map((level) => level.size), 0].forEach((size) => {
+    const list = rest.filter((house) => house.size >= size)
+    rest = rest.filter((house) => house.size < size)
+    for (let cell = 0; cell < cellCount; cell++) {
+      list.filter((house) => house.cell === cell).forEach(addBuilding)
+      walls.mark()
+      corridors.mark()
+      roofs.mark()
+    }
+  })
+
+  // ===== 4. 公園和樹林裡種樹 =====
   // 整張圖磚已經種了幾棵
   let treeCount = 0
   const parks = (data.landcover ?? []).filter(
@@ -786,7 +774,7 @@ export function findBuildings(data, area, x, y, ground, blocks) {
           const meters = getMeters(px, py)
           if (meters < 3500) {
             const size = 0.7 + getRandom(i) * 0.7
-            findCell(px, py).trees.push(px, meters, py, size)
+            trees[findCell(px, py)].push(px, meters, py, size)
             treeCount += 1
           }
         }
@@ -794,7 +782,7 @@ export function findBuildings(data, area, x, y, ground, blocks) {
     })
   })
 
-  // ===== 4. 高架道路和橋 =====
+  // ===== 5. 高架道路和橋 =====
   // 三仙台和情人橋這些有自己的模型，不用再蓋一座
   const bridgeAreas = landmarkAreas.filter((points, i) => landmarks[i].isBridge)
   const otherBlocks = blocks.map(({ roads, moveX, moveY }) => ({
@@ -819,12 +807,10 @@ export function findBuildings(data, area, x, y, ground, blocks) {
   )
 
   return {
-    cells: cells.map((cell) => ({
-      walls: cell.walls.finish(),
-      corridors: cell.corridors.finish(),
-      roofs: cell.roofs.finish(),
-      trees: new Float32Array(cell.trees),
-    })),
+    walls: walls.finish(),
+    corridors: corridors.finish(),
+    roofs: roofs.finish(),
+    trees: trees.map((list) => new Float32Array(list)),
     ...bridges,
   }
 }
