@@ -21,7 +21,9 @@ const LAST_LEVEL = 17
 const SPLIT_SIZE = 0.6
 
 // 最多留著幾張畫好的圖片
-const MAX_TILES = 130
+// 斜斜地看街道時，一個畫面就要用 100 張左右；留太少的話，稍微轉個方向再轉回來，
+// 剛才的圖磚已經被刪掉，又要全部重畫。一張大約佔顯示卡 1.4 MB
+const MAX_TILES = 200
 
 // 這一級以內的圖磚是看全台灣時用的，只有十幾張，但是每一張要算最久
 // 所以做好就一直留著，拉遠時才不用每次重做
@@ -169,7 +171,8 @@ function makeMaterial(texture) {
       shader.fragmentShader.replace(
         '#include <map_fragment>',
         `if (vHide > 0.5 || (vSea > 0.5 && close < 0.5)) discard;
-        vec4 paint = texture2D(map, vMapUv);
+        // 圖片的顏色在這裡換算成算光線用的數字（看 build 的說明）
+        vec4 paint = sRGBTransferEOTF(texture2D(map, vMapUv));
         paint.a *= fade;
         // 照海拔決定地面的顏色
         vec3 landColor = landColors[0];
@@ -370,6 +373,8 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
   const frustum = new THREE.Frustum()
   const matrix = new THREE.Matrix4()
   const box = new THREE.Box3()
+  // 上一個畫面相機在哪裡、朝哪裡
+  const lastCamera = new THREE.Matrix4()
 
   // 已經用過的圖磚，名稱是「第幾區/級數/x/y」
   const tiles = {}
@@ -489,8 +494,10 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
     paintTile(canvas, data, paintedLayers, level, part, images)
     tile.roadCount = images.length
     if (!tile.mesh) {
+      // 不設定 texture.colorSpace：設成 SRGBColorSpace 的話，瀏覽器把畫布交給顯示卡時
+      // 要多做一次很慢的換算（一張約 15 毫秒，不設定只要 2 到 3 毫秒），旋轉時一秒要交二十幾張，
+      // 畫面會一直卡住。所以顏色改在 makeMaterial 的著色器裡自己換算（sRGBTransferEOTF）
       const texture = new THREE.CanvasTexture(canvas)
-      texture.colorSpace = THREE.SRGBColorSpace
       texture.anisotropy = maxAnisotropy
       // 圖片交給顯示卡之後，three.js 會執行 onUpdate，這時畫布就可以拿回來
       texture.onUpdate = freeCanvas
@@ -559,6 +566,9 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
     }
 
     camera.updateMatrixWorld()
+    // 相機的位置和方向跟上一個畫面不一樣，就是正在移動、縮放或旋轉
+    const isMoving = !lastCamera.equals(camera.matrixWorld)
+    lastCamera.copy(camera.matrixWorld)
     matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
     frustum.setFromProjectionMatrix(matrix)
     const now = performance.now()
@@ -694,7 +704,9 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
       ({ tile, distance }) => tile.mesh || distance > width * 2.5,
     )
 
-    // 近的先做；每次最多花 6 毫秒（至少做一張），畫面才不會停頓
+    // 近的先做。畫好的圖片交給顯示卡要花好幾毫秒，而且這段時間在這裡量不到，
+    // 同一個畫面交兩三張，畫面就會停一下。所以相機在動的時候，一個畫面只做一張；
+    // 相機不動時停一下看不出來，最多花 6 毫秒多做幾張（至少做一張），地面才會快點填滿
     // 還沒等夠久的先不做，但是要說還有事（isBusy），下一個畫面才會再來看
     const ready = needs.filter((item) => !item.isWaiting)
     ready.sort((a, b) => a.distance - b.distance)
@@ -713,7 +725,8 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
       if (!canPaint) {
         return
       }
-      if (!hasBuilt || performance.now() - start < 6) {
+      const canBuild = !hasBuilt || (!isMoving && performance.now() - start < 6)
+      if (canBuild) {
         build(tile, tileData)
         hasBuilt = true
       }
