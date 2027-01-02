@@ -65,7 +65,7 @@ export function createMap(box) {
   const circle = makeCircle()
   scene.add(sky, sea, grid, frames, circle.group)
 
-  // ===== 2. 用滑鼠或手指操作：左鍵移動、右鍵旋轉和傾斜、滾輪縮放 =====
+  // ===== 2. 用滑鼠或手指操作：左鍵移動、右鍵（或 Shift + 左鍵）旋轉和傾斜、滾輪縮放 =====
   const controls = new MapControls(camera, renderer.domElement)
   controls.enableDamping = true
   controls.dampingFactor = 0.12
@@ -777,7 +777,7 @@ export function createMap(box) {
       }
       canvas.style.cursor =
         pointed && handlers.canClick(pointed, view) ? 'pointer' : ''
-      handlers.onPoint(pointed)
+      handlers.onPoint(pointed, view)
     }
 
     if (needsDraw) {

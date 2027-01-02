@@ -18,6 +18,19 @@ import MapLabels from './MapLabels.jsx'
 import MapStatus from './MapStatus.jsx'
 import PosterCard from './PosterCard.jsx'
 
+// 畫面比這個寬度大（公里），就是在看全台灣，會標出經緯線的文字
+const FAR_WIDTH = 120
+
+// 地圖現在有多遠：'street' 看得到街道、'far' 看全台灣，中間是 'middle'
+// 地圖上要標哪些文字只看這三種。如果直接用寬度，縮放時寬度一直在變，
+// 每變一次就要把幾百個文字重新算一遍，畫面會卡
+function getRange(width) {
+  if (width < VENUE_WIDTH) {
+    return 'street'
+  }
+  return width > FAR_WIDTH ? 'far' : 'middle'
+}
+
 // 這部戲在哪個縣市演出
 function getCity(drama) {
   return venues.find((venue) => venue.id === drama.venueId).city
@@ -87,8 +100,15 @@ function TaiwanMap({
   // 第一次打開時的畫面，之後不會改變
   const [firstGoal] = useState(goal)
 
-  // 地圖現在的樣子：寬度（公里）、方向和傾斜（度）
-  const [view, setView] = useState({ width: goal.width, angle: 0, tilt: 45 })
+  // 地圖現在有多遠：'street'、'middle' 或 'far'（看 getRange）
+  const [range, setRange] = useState(getRange(goal.width))
+
+  // 比例尺（MapStatus）和右上角的按鈕（MapButtons）要知道地圖現在多寬、轉到哪裡，
+  // 縮放和旋轉時一秒會變 20 次。如果記在這裡的 State，每變一次這個元件就要整個重新算，
+  // 所以讓它們自己用 State 記：它們出現時，把「換成新畫面」的函式放進這兩個 ref，
+  // 地圖一動（下面的 onView）就呼叫，只有它們自己會重新畫
+  const statusViewRef = useRef(null)
+  const buttonsViewRef = useRef(null)
 
   // 滑鼠指著哪個位置、哪個場館
   const [pointed, setPointed] = useState({ place: null, venueId: null })
@@ -107,8 +127,6 @@ function TaiwanMap({
   // restarts：重做了幾次，lostViewRef：畫面被收走時看到哪裡
   const [restarts, setRestarts] = useState(0)
   const lostViewRef = useRef(null)
-
-  const width = view.width
 
   // 可以出現在地圖上的場館
   const mapVenues = venues.filter(
@@ -137,7 +155,7 @@ function TaiwanMap({
       return false
     }
     // 還沒選場館：街道上看得到附近所有的場館，看縣市時只有這個縣市的
-    if (width > VENUE_WIDTH && venue.city !== countyName) {
+    if (range !== 'street' && venue.city !== countyName) {
       return false
     }
     // 關掉「所有場館」時，只留下今天有演出的
@@ -155,9 +173,12 @@ function TaiwanMap({
     ? playingDramas.filter((drama) => drama.venueId === pointed.venueId)
     : []
 
-  // 滑鼠指到別的東西
-  function handlePoint(item) {
-    const newPointed = item ?? { place: null, venueId: null }
+  // 滑鼠指到別的東西；newView 是地圖現在的畫面，把寬度一起記下來
+  function handlePoint(item, newView) {
+    const newPointed = {
+      ...(item ?? { place: null, venueId: null }),
+      width: newView.width,
+    }
 
     // 換了場館，就從第一部戲開始看
     if (newPointed.venueId !== pointed.venueId) {
@@ -299,7 +320,9 @@ function TaiwanMap({
     mapRef.current.setHandlers({
       onReady: (isReady) => setState(isReady ? 'ready' : 'error'),
       onView: (newView) => {
-        setView(newView)
+        statusViewRef.current?.(newView)
+        buttonsViewRef.current?.(newView)
+        setRange(getRange(newView.width))
         onChangeStreet(newView.width < VENUE_WIDTH)
       },
       onLabels: (newLabels) => setLabels(newLabels),
@@ -371,7 +394,7 @@ function TaiwanMap({
   const nearId =
     pointed.venueId ??
     (pointed.place && !pointed.labelCounty
-      ? findNearVenue(shownVenues, pointed.place, width * 0.04)?.id
+      ? findNearVenue(shownVenues, pointed.place, pointed.width * 0.04)?.id
       : undefined)
 
   return (
@@ -381,7 +404,7 @@ function TaiwanMap({
         <div className="map-box"></div>
 
         <MapLabels
-          width={width}
+          range={range}
           layers={layers}
           countyName={countyName}
           onlyCounty={onlyCounty}
@@ -398,7 +421,8 @@ function TaiwanMap({
 
         <MapStatus
           place={pointed.place && getLatLng(pointed.place)}
-          meters={width * 1000}
+          firstWidth={firstGoal.width}
+          viewRef={statusViewRef}
         />
 
         {pointedDramas.length > 0 && (
@@ -423,8 +447,7 @@ function TaiwanMap({
       )}
 
       <MapButtons
-        angle={view.angle}
-        tilt={view.tilt}
+        viewRef={buttonsViewRef}
         onZoom={(times) => mapRef.current?.zoom(times)}
         onTurn={(goal) => mapRef.current?.turn(goal)}
       />

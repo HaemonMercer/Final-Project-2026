@@ -24,6 +24,11 @@ const BUILDING_WIDTH = VENUE_WIDTH * 1.3
 // 最多留著幾張圖磚的房子
 const MAX_BLOCKS = 36
 
+// 地名和路名最快多久換一次（毫秒）
+// 縮放的時候，要標哪些地名幾乎每個畫面都不一樣；每換一次，React 就要把地圖上
+// 幾百個文字重新算一遍、重新量大小，所以不能每個畫面都換
+const LABEL_TIME = 200
+
 // groundData：每一格的高度（ground.js 的 loadGround），terrain：地形
 // onLoad：下載好新的圖磚時要做的事（重新畫一次畫面）
 export function makeCity(groundData, terrain, maxAnisotropy, onLoad) {
@@ -50,9 +55,10 @@ export function makeCity(groundData, terrain, maxAnisotropy, onLoad) {
   // 地面填滿了多少（0 到 1），填滿之後才把下面粗糙的地形藏起來
   let full = 0
 
-  // 上一次算文字時的畫面和圖磚，沒有改變就不用再算
+  // 上一次算文字時的畫面和圖磚，沒有改變就不用再算；labelTime 是上一次什麼時候算的
   let labelKey = ''
   let labels = []
+  let labelTime = 0
 
   // 畫面中間附近需要哪些第 14 級的圖磚，近的排前面
   function findBlocks(view) {
@@ -228,8 +234,12 @@ export function makeCity(groundData, terrain, maxAnisotropy, onLoad) {
       Math.round(Math.log2(view.width) * 3),
       ...labelTiles.map((tile) => tile.key + Boolean(loader.get(tile.key))),
     ].join(' ')
-    if (key !== labelKey) {
+    if (key !== labelKey && now - labelTime < LABEL_TIME) {
+      // 才剛換過，等一下再換；說「還在動」，下一個畫面才會再來看
+      isMoving = true
+    } else if (key !== labelKey) {
       labelKey = key
+      labelTime = now
       labels = getLabels(
         view,
         labelTiles

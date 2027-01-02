@@ -1,6 +1,21 @@
+import { useEffect, useState } from 'react'
+
 // 地圖右上角的按鈕：縮放、旋轉、傾斜、指北針
-// angle：地圖轉了幾度，tilt：相機傾斜幾度（0 是從正上方看）
-function MapButtons({ angle, tilt, onZoom, onTurn }) {
+// viewRef：TaiwanMap 給的 ref，用來接收地圖現在的畫面
+function MapButtons({ viewRef, onZoom, onTurn }) {
+  // angle：地圖轉了幾度，tilt：相機傾斜幾度（0 是從正上方看）
+  const [view, setView] = useState({ angle: 0, tilt: 45 })
+  const { angle, tilt } = view
+
+  // 把「換成新畫面」的函式放進 viewRef，地圖旋轉時 TaiwanMap 會呼叫它
+  // 這樣旋轉時只有這幾個按鈕重新畫，TaiwanMap 不用整個重算
+  useEffect(() => {
+    viewRef.current = setView
+    return () => {
+      viewRef.current = null
+    }
+  }, [viewRef])
+
   // 從正上方看的時候，按一下變成斜著看；斜著看的時候，按一下變成從正上方看
   const isFlat = tilt < 20
 

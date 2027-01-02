@@ -27,9 +27,13 @@ const MAX_TILES = 130
 // 所以做好就一直留著，拉遠時才不用每次重做
 const KEEP_LEVEL = 8
 
-// 圖磚要連續這麼久（毫秒）都用得到，才開始做
-// 快速縮放時，中間經過的那幾級一下子就用不到了，做了也是白做，還會讓畫面停頓
+// 圖磚要連續這麼久（毫秒）都用得到，才開始下載它的資料、開始做
+// 快速縮放時，中間經過的那幾級一下子就用不到了，下載和做了也是白做，還會讓畫面停頓
 const WAIT_TIME = 100
+
+// 路網圖片最多等這麼久（毫秒）。平常等它到齊了才畫，一張圖磚只要畫一次；
+// 網路慢的時候不能一直等，時間到了就先畫沒有路網的，等它到了再重畫
+const ROAD_WAIT = 600
 
 // 記過的圖磚（包含還沒畫的）超過這麼多，就把很久沒用到的忘掉
 const MAX_NAMES = 600
@@ -561,9 +565,11 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
     const eye = camera.position
     const needs = []
     const roadKeys = []
+    let hasWaiting = false
 
     // 選出這張圖磚的範圍要顯示什麼；isFull 是有沒有全部填滿
-    function pick(tile) {
+    // isCovered：上面有沒有比較粗的圖磚可以先墊著（有的話，這裡不會是空的）
+    function pick(tile, isCovered) {
       box.min.set(tile.left, -0.2, tile.top)
       box.max.set(tile.right, 4 * shared.mountain.value, tile.bottom)
       if (!tile.isInside || !frustum.intersectsBox(box)) {
@@ -585,39 +591,65 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
         tile.level < LAST_LEVEL && size > Math.max(distance, 0.05) * SPLIT_SIZE
 
       if (!isSplit) {
+        // 上一個畫面還沒有要用它的話，從現在開始算等了多久（看 WAIT_TIME）
+        if (tile.needTime !== lastTime) {
+          tile.since = now
+        }
+        tile.needTime = now
+        const isWaiting = now - tile.since < WAIT_TIME
+
         // 路網圖片後來才下載好的話，要再畫一次
-        // 一張圖磚最多用到 4 張路網圖片，等它們都有結果了才重畫，
+        // 一張圖磚最多用到 4 張路網圖片，等它們都有結果了（hasRoads）才畫，
         // 不然每到一張就重畫一次，同一張圖磚要畫 5 次
+        // 已經用全部的路網圖片畫好的圖磚（isPainted）不需要它們了，不用再下載；
+        // 不然路網圖片因為留太多被刪掉之後，每次看到這張圖磚又會白白下載一次
         const count = roads ? countRoadImages(tile) : 0
-        if (roads && count < tile.roadParts.length) {
+        const isPainted =
+          tile.mesh &&
+          tile.version === version &&
+          tile.roadCount === tile.roadParts.length
+        const lacksRoads = roads && !isPainted && count < tile.roadParts.length
+        if (lacksRoads && !isWaiting) {
           tile.roadParts.forEach(({ key }) => roadKeys.push({ key, distance }))
         }
+        const hasRoads = !roads || hasAllRoadImages(tile)
+        const isLate = now - tile.since > ROAD_WAIT
         const isOld =
-          tile.version !== version ||
-          (tile.roadCount < count && hasAllRoadImages(tile))
-        if (!tile.mesh || isOld) {
-          // 上一個畫面還不需要它的話，從現在開始算等了多久
-          if (tile.needTime !== lastTime) {
-            tile.since = now
-          }
-          tile.needTime = now
-          needs.push({ tile, distance })
+          tile.version !== version || (tile.roadCount < count && hasRoads)
+        const isNeeded = !tile.mesh || isOld
+        // 有兩種情況不等路網圖片，有資料就先畫，等它到了再重畫一次：
+        // 等太久了（isLate）；或是這裡現在是空的（isEmpty）：
+        // 沒有粗的圖磚墊著，自己也還沒畫過，再等下去使用者只會看到一片空白
+        const isEmpty = !isCovered && !tile.mesh
+        const canPaint = hasRoads || isLate || isEmpty
+        if (isNeeded) {
+          needs.push({ tile, distance, isWaiting, canPaint })
+        }
+        // 還在等的圖磚有事要做：記下來，下一個畫面才會再來看
+        if (isWaiting && (lacksRoads || isNeeded)) {
+          hasWaiting = true
         }
         return tile.mesh
           ? { list: [tile], isFull: true }
           : { list: [], isFull: false }
       }
 
+      // 細的還沒全部好，就先用粗的（canCover）；但是太粗的會糊成一片，不如先空著
+      const isRough = size > Math.max(distance, 0.05) * SPLIT_SIZE * 9
+      const canCover = Boolean(tile.mesh) && !isRough
       const { area, level, x, y } = tile
       const parts = [
         [0, 0],
         [1, 0],
         [0, 1],
         [1, 1],
-      ].map(([i, j]) => pick(getTile(area, level + 1, x * 2 + i, y * 2 + j)))
-      // 細的還沒全部好，就先用粗的；但是太粗的會糊成一片，不如先空著
-      const isRough = size > Math.max(distance, 0.05) * SPLIT_SIZE * 9
-      if (tile.mesh && !isRough && !parts.every((part) => part.isFull)) {
+      ].map(([i, j]) =>
+        pick(
+          getTile(area, level + 1, x * 2 + i, y * 2 + j),
+          isCovered || canCover,
+        ),
+      )
+      if (canCover && !parts.every((part) => part.isFull)) {
         return { list: [tile], isFull: true }
       }
       return {
@@ -642,7 +674,7 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
         for (let y = 53; y <= 57; y++) {
           const tile = getTile(area, FIRST_LEVEL, x, y)
           if (tile.top < bottom && tile.bottom > top) {
-            shown.push(...pick(tile).list)
+            shown.push(...pick(tile, false).list)
           }
         }
       }
@@ -664,18 +696,24 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
 
     // 近的先做；每次最多花 6 毫秒（至少做一張），畫面才不會停頓
     // 還沒等夠久的先不做，但是要說還有事（isBusy），下一個畫面才會再來看
-    needs.sort((a, b) => a.distance - b.distance)
+    const ready = needs.filter((item) => !item.isWaiting)
+    ready.sort((a, b) => a.distance - b.distance)
     const start = performance.now()
-    let isBusy = false
+    let isBusy = hasWaiting
     let hasBuilt = false
-    needs.forEach(({ tile }) => {
+    ready.forEach(({ tile, canPaint }) => {
       const tileData = loader.get(tile.dataKey)
+      // 資料還沒到就先不畫，到了會再畫一次畫面（看 city.js 的 onLoad）
       if (!tileData) {
         return
       }
+      // 有資料了，說還有事：在等路網圖片的話，下一個畫面要再來看等夠久了沒有
       isBusy = true
-      const isWaiting = now - tile.since < WAIT_TIME
-      if (!isWaiting && (!hasBuilt || performance.now() - start < 6)) {
+      // 路網圖片沒到就先畫的話，等它到了同一張圖磚要再畫一次、再傳一次給顯示卡
+      if (!canPaint) {
+        return
+      }
+      if (!hasBuilt || performance.now() - start < 6) {
         build(tile, tileData)
         hasBuilt = true
       }
@@ -707,7 +745,7 @@ export function makeGroundTiles(ground, loader, roadImages, maxAnisotropy) {
     }
 
     return {
-      wanted: [...new Set(needs.map(({ tile }) => tile.dataKey))],
+      wanted: [...new Set(ready.map(({ tile }) => tile.dataKey))],
       isBusy: isBusy,
       isFull: isFull,
       shown: shown,

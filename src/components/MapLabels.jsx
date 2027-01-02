@@ -1,6 +1,6 @@
 import counties from '../data/counties.json'
 import { toKilometer } from '../map3d.js'
-import { getCountyView, getVenuePlace, VENUE_WIDTH } from '../places.js'
+import { getCountyView, getVenuePlace } from '../places.js'
 
 // 這些縣市和旁邊的縣市很近，所以數量標籤放在靠海的那一邊
 const labelSides = {
@@ -28,11 +28,12 @@ const gridLabels = [
 // map/createMap.js 每次畫完 3D，就會把文字移到畫面上對的地方
 // 寫在前面的比較重要，重疊的時候會留下前面的
 //
-// width：畫面的寬度等於幾公里，counts：每個縣市有幾部戲
+// range：地圖現在有多遠，'street' 看得到街道、'far' 看全台灣，中間是 'middle'
+// counts：每個縣市有幾部戲
 // shownVenues：要標出來的場館，nearId：滑鼠指著的場館
 // labels：畫面附近的地名、路名和車站
 function MapLabels({
-  width,
+  range,
   layers,
   countyName,
   onlyCounty,
@@ -150,7 +151,7 @@ function MapLabels({
         labels
           .filter(
             (label) =>
-              !onlyCounty || width < VENUE_WIDTH || label.city === countyName,
+              !onlyCounty || range === 'street' || label.city === countyName,
           )
           .map((label) => (
             <div
@@ -168,7 +169,7 @@ function MapLabels({
       {/* 縣市名稱，太小的縣市沒有 nameX，就不顯示
           數量的標籤裡已經有縣市名稱，所以不用再寫一次 */}
       {layers.names &&
-        width > VENUE_WIDTH &&
+        range !== 'street' &&
         counties
           .filter(
             (county) =>
@@ -192,7 +193,7 @@ function MapLabels({
       {/* 經緯線的文字，只在看全台灣時顯示 */}
       {layers.lines &&
         !countyName &&
-        width > 120 &&
+        range === 'far' &&
         gridLabels.map((label) => (
           <div
             key={label.name}
