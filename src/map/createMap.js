@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { MapControls } from 'three/addons/controls/MapControls.js'
 import counties from '../data/counties.json'
 import { getPart, limit, TAIWAN_VIEW, VENUE_WIDTH } from '../places.js'
+import { makeBackGuard } from './backGuard.js'
 import { makeCity } from './city.js'
 import { loadGround, makeGround } from './ground.js'
 import { makeLandmarkModels } from './landmarkModels.js'
@@ -322,6 +323,9 @@ export function createMap(box) {
     capture: true,
     passive: false,
   })
+
+  // 用右鍵旋轉時，不要被瀏覽器的滑鼠手勢帶回上一頁（看 backGuard.js）
+  const backGuard = makeBackGuard(canvas)
 
   // ===== 7. 畫面大小改變時 =====
   // .map-box 是 CSS 算好的地圖範圍，會避開左邊的卡片和下面的日期列
@@ -909,6 +913,7 @@ export function createMap(box) {
       isRemoved = true
       renderer.setAnimationLoop(null)
       observer.disconnect()
+      backGuard.remove()
       controls.dispose()
       terrain?.sink(0)
       city?.remove()
